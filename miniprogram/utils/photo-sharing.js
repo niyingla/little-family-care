@@ -27,4 +27,14 @@ function sharePhotoCard(id) {
   };
 }
 
-module.exports = { readSharedPhoto, sharePhotoCard };
+/**
+ * 识别微信真机和模拟器产生的本地封面，防止把服务器签名短链放进卡片。
+ * @param {string} path 图片缓存路径或服务端图片地址。
+ * @returns {boolean} 微信本机路径可直接用作卡片背景。
+ */
+function isLocalPhotoCover(path) {
+  // 模拟器的 tmp 和 usr 虚拟域名对应微信本地文件，其他域名必须先下载。
+  return typeof path === 'string' && /^(wxfile:\/\/|http:\/\/(tmp|usr)\/)/.test(path);
+}
+
+module.exports = { readSharedPhoto, sharePhotoCard, isLocalPhotoCover };

@@ -245,6 +245,28 @@ test('首图尚未加载时只读取第一张，读取期间失去权限或下�
   assert.equal((await p.onShareAppMessage(event).promise).imageUrl, '/assets/photo-wall-share.png');
 });
 
+test('直连后端的私有短链先下载到本地，再用作照片卡片封面', async (t) => {
+  const original = { load: api.loadPrivateImage, wx: global.wx };
+  t.after(() => {
+    api.loadPrivateImage = original.load;
+    global.wx = original.wx;
+  });
+  const p = page();
+  const id = '2'.repeat(32);
+  const url = 'https://example.test/api/avatar/test.jpg?signature=private';
+  p.data.wallPosts = [{ id, photos: [{ photoUrl: url }], localImages: [url] }];
+  api.loadPrivateImage = async () => url;
+  global.wx = {
+    async getImageInfo({ src }) {
+      assert.equal(src, url);
+      return { path: 'wxfile://downloaded.jpg' };
+    },
+  };
+  const card = p.onShareAppMessage({ target: { dataset: { kind: 'photo', id } } });
+  assert.equal(card.imageUrl, '/assets/photo-wall-share.png');
+  assert.equal((await card.promise).imageUrl, 'wxfile://downloaded.jpg');
+});
+
 test('分享的旧动态被删后不显示下一条，连接失败可重试，离开后的结果不回写', async (t) => {
   const previous = api.call;
   t.after(() => {

@@ -1,5 +1,9 @@
 const { readSharedTask } = require('../../../utils/task-feedback');
-const { readSharedPhoto, sharePhotoCard } = require('../../../utils/photo-sharing');
+const {
+  readSharedPhoto,
+  sharePhotoCard,
+  isLocalPhotoCover,
+} = require('../../../utils/photo-sharing');
 const api = require('../../../utils/client');
 module.exports = {
   /**
@@ -17,7 +21,7 @@ module.exports = {
     const card = sharePhotoCard(postId);
     // 只取索引零，没加载完时也不把第二张照片冒充首图。
     const local = post?.localImages?.[0] || (justPublished && this.data.wallPublishedCover);
-    if (local) return { ...card, imageUrl: local };
+    if (isLocalPhotoCover(local)) return { ...card, imageUrl: local };
     const firstUrl = post?.photos[0]?.photoUrl;
     if (!firstUrl) return card;
     const reviewMode = this.data.reviewMode;
@@ -26,11 +30,15 @@ module.exports = {
       // 微信等待异步封面期间保留通用图，下载使用已有成员鉴权的私有图片入口。
       promise: api
         .loadPrivateImage(firstUrl)
-        .then((imageUrl) => {
+        .then(async (source) => {
+          // 直连 HTTPS 的图片加载器可能返回短链，先由微信读取成本地文件。
+          const imageUrl = isLocalPhotoCover(source)
+            ? source
+            : (await wx.getImageInfo({ src: source })).path;
           // 下载期间删帖、退出家庭或切换审核身份时，不使用之前请求的图片。
           const current = this.data.wallPosts.find((item) => item.id === postId);
           if (
-            !imageUrl ||
+            !isLocalPhotoCover(imageUrl) ||
             this._unloaded ||
             this.data.gate ||
             this.data.demo ||
