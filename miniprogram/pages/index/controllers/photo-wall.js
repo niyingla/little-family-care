@@ -1,6 +1,7 @@
 const api = require('../../../utils/client');
 const d = require('../../../utils/domain');
 const { MAX_IMAGE_BYTES } = require('../../../utils/media-policy');
+const { photoRows } = require('../../../utils/photo-layout');
 
 /**
  * 将界面选项转换为明确发布或浏览范围，家庭选项不作为虚拟宝宝提交。
@@ -16,41 +17,50 @@ function wallTarget(selection) {
 }
 
 /**
- * 为照片动态生成北京时间展示及尚未加载的首图状态。
+ * 为照片动态生成北京时间展示及每张照片的独立占位。
  * @param {object} post 后端已授权返回的动态和照片短链。
- * @returns {object} 带本地日期标签、空首图及完整预览列表的展示副本。
+ * @returns {object} 带本地日期标签、空首图及逐张网格占位的展示副本。
  */
 function displayPost(post) {
   // 日期与家庭事项保持北京时间，不能直接截取服务端UTC时间作为本地时间。
   return {
     ...post,
     timeLabel: `${d.chinaDate(post.createdAt)} ${d.chinaTime(post.createdAt)}`,
-    // 元数据先展示，首图由有界队列补齐，不能用签名URL直接当云托管图片地址。
-    localImages: [],
+    // 元数据先展示，网格由可见区域队列补齐，不能用签名URL直接当云托管图片地址。
+    localImages: post.photos.map(() => ''),
+    imageRatios: [],
+    imageRows: photoRows(post.photos.length),
     cover: '',
   };
 }
 
 /**
- * 从当前页面共享队列逐张加载首图，切换页面后的旧任务只结束不更新。
+ * 从当前页面共享队列逐张加载可见动态，切换页面后的旧任务只结束不更新。
  * @param {object} page 原生页面实例，提供队列、generation与setData。
  * @returns {Promise<void>} 队列暂时清空后结束，单张失败保留可点击查看入口。
  */
 async function drainCovers(page) {
-  // 多个worker共享同一队列，取走任务后其他worker不能再次下载同一首图。
+  // 多个worker共享同一队列，取走任务后其他worker不能再次领取同一张照片。
   while (page._wallCoverQueue.length) {
     const task = page._wallCoverQueue.shift();
     try {
       // 过期任务不占用下载额度；已经在途的任务返回后还会再次核对generation。
-      if (task.generation !== page._wallGeneration || page.data.view !== 'photos') continue;
+      if (!page.wallImageTaskActive(task)) continue;
       const local = await api.loadPrivateImage(task.url);
       // 下载完成时用户可能已离开或换宝宝，不能只在发起前判断页面状态。
-      if (!local || task.generation !== page._wallGeneration || page.data.view !== 'photos')
-        continue;
+      if (!local || !page.wallImageTaskActive(task)) continue;
       // 相同ID只更新当前仍显示的动态，不把旧筛选结果重新插入新页面。
       page.setData({
         wallPosts: page.data.wallPosts.map((post) =>
-          post.id === task.id && post.babyId === task.babyId ? { ...post, cover: local } : post
+          post.id === task.id && post.babyId === task.babyId
+            ? {
+                ...post,
+                cover: task.index === 0 ? local : post.cover,
+                localImages: post.photos.map((_, index) =>
+                  index === task.index ? local : post.localImages[index] || ''
+                ),
+              }
+            : post
         ),
       });
     } catch (_) {
@@ -63,8 +73,8 @@ async function drainCovers(page) {
 }
 
 /**
- * 为整个页面维持最多三个首图下载worker，跨筛选请求共享并发上限。
- * @param {object} page 原生页面实例，持有待执行首图队列。
+ * 为整个页面维持最多三个图片下载worker，跨筛选请求共享并发上限。
+ * @param {object} page 原生页面实例，持有待执行图片队列。
  * @returns {void} 后台运行worker，旧下载结束后再继续新筛选任务。
  */
 function pumpCovers(page) {
@@ -82,14 +92,25 @@ function pumpCovers(page) {
 
 module.exports = {
   /**
+   * 将服务端重新授权的单篇分享动态放入照片墙，图片保持按需加载。
+   * @param {object} post 服务端已核对当前家庭及成员权限的动态。
+   * @returns {void} 显示一篇动态，不设置历史游标或引入未授权图片地址。
+   */
+  displaySharedPhoto(post) {
+    // 普通列表和分享页共用时间标签与多图占位，避免老帖退回仅首图布局。
+    const displayed = displayPost(post);
+    this.setData({ wallPosts: [displayed] });
+    void this.observeWallPosts([displayed], this._wallGeneration);
+  },
+  /**
    * 为新照片墙标签选择独立加载流程，其余标签保留原事项控制器行为。
    * @param {object} event 导航事件，dataset.id为标签ID。
-   * @returns {Promise<void>} 照片墙先显示元数据再补首图，其他页按原方式切换。
+   * @returns {Promise<void>} 照片墙先显示元数据再补可见网格，其他页按原方式切换。
    */
   async navigateTab(event) {
     // 上传或发布尚未结束时不切换数据上下文，避免把照片归到另一位宝宝。
     if (this.data.busy || this.data.gate) return;
-    // 重复点当前标签不重新清空列表、重读网络或重启首图队列。
+    // 重复点当前标签不重新清空列表、重读网络或重启图片队列。
     if (event.currentTarget.dataset.id === this.data.view) return;
     if (event.currentTarget.dataset.id === 'photos') await this.openPhotoWall();
     // 原页面的日期、事项筛选与行为埋点仍通过原switchTab执行。
@@ -100,9 +121,20 @@ module.exports = {
   },
   /**
    * 打开宝宝照片墙并根据当前授权宝宝生成浏览与发布选择器。
-   * @returns {Promise<void>} 加载当前页文字与首图，不扩大到所有历史照片。
+   * @returns {Promise<void>} 加载当前页元数据，可见照片另由视口观察器补齐。
    */
   async openPhotoWall() {
+    // 用户主动回到全部照片后，不再自动重试上一张分享卡的定位。
+    this._sharedPhoto = null;
+    this.preparePhotoWall();
+    // 打开页面只读取列表，不发布草稿，也不会自动转发给任何人。
+    await this.loadPhotoWall(true);
+  },
+  /**
+   * 初始化照片墙导航与选择器，普通入口和分享定位共用授权范围。
+   * @returns {void} 只准备本地视图；调用方选择最新页或单条动态查询。
+   */
+  preparePhotoWall() {
     // 照片墙也属于一次真实导航，旧事项/历史请求不能在返回时把页面切回去。
     this._navigationVersion = (this._navigationVersion || 0) + 1;
     // 重入标签也使旧筛选请求失效，不能让旧页结果覆盖新的“全部照片”范围。
@@ -129,11 +161,10 @@ module.exports = {
       wallBabyIndex: 0,
       // 每次进入先浏览照片；草稿继续保留，用户主动展开后才恢复编辑界面。
       wallComposerOpen: false,
+      sharedPhotoId: '',
       wallComposerIndex: validDraft ? targets.findIndex((target) => target.id === draft.babyId) : 0,
       wallDraft: validDraft ? draft : { babyId: 'family', text: '', photos: [] },
     });
-    // 真实动态加载与照片发布是独立动作，打开页面不会上传草稿或发送通知。
-    await this.loadPhotoWall(true);
   },
   /**
    * 按用户意图展开照片发布区，不触发选图、上传或清空已有草稿。
@@ -172,7 +203,7 @@ module.exports = {
     }
     const babyId = this.data.wallBabyId || 'all';
     if (!reset && !this.data.wallCursor) return;
-    // 新查询让旧筛选尚未完成的首图失效，元数据返回也按同一generation校验。
+    // 新查询让旧筛选尚未完成的网格失效，元数据返回也按同一generation校验。
     this.cancelWallCovers();
     const generation = this._wallGeneration;
     this.setData({ wallLoading: true, wallNotice: '' });
@@ -189,15 +220,22 @@ module.exports = {
       // 软删或并发新发帖不会改变旧指针；额外去重保护界面免于重复请求追加。
       const added = result.posts.filter((post) => !ids.has(post.id)).map(displayPost);
       this.setData({ wallPosts: [...existing, ...added], wallCursor: result.nextCursor || '' });
-      // 元数据先立即可见，释放分页锁后再补首图，慢图片不会锁住宝宝筛选。
+      // 元数据先立即可见，释放分页锁后再补可见图片，慢图片不会锁住宝宝筛选。
       this.setData({ wallLoading: false });
-      await this.loadWallCovers(added, generation);
+      await this.observeWallPosts(added, generation);
     } catch (error) {
       // 已离开或切换筛选的旧请求即使失败，也不能把错误覆盖到新页面。
       if (generation !== this._wallGeneration || this.data.view !== 'photos') return;
       // 已离家的会话不能继续停留在缓存照片墙，即使登录令牌尚未到期。
       if (/无权/.test(error.message || ''))
-        this.setData({ wallPosts: [], wallCursor: '', gate: true });
+        this.setData({
+          wallPosts: [],
+          wallCursor: '',
+          wallPublishedId: '',
+          wallPublishedCover: '',
+          sharedPhotoId: '',
+          gate: true,
+        });
       this.setData({ wallNotice: error.message || '照片墙暂时加载失败，请下拉刷新重试。' });
     } finally {
       // 失败同样允许下拉重试或继续翻页，不把加载状态永久留在页面上。
@@ -205,32 +243,36 @@ module.exports = {
     }
   },
   /**
-   * 只为本次最多20条新动态各加载首图，完整九张集合仍由主动预览触发。
+   * 仅为可见动态加载整组网格，单篇最多九张且全页共享三并发。
    * @param {Array<object>} posts 当前元数据页的动态列表，不包含此前全部历史。
    * @param {number} generation 发起本页元数据请求时的版本，切换后任务失效。
-   * @returns {Promise<void>} 首图尝试结束；单张失败不阻止动态阅读或继续分页。
+   * @returns {Promise<void>} 本批网格尝试结束；单张失败不阻止阅读或继续分页。
    */
   async loadWallCovers(posts, generation) {
     // 队列属于当前页面实例，跨翻页批次复用以统一约束并发数量。
     this._wallCoverQueue = this._wallCoverQueue || [];
     const completions = [];
-    // 每条只排第一张图，最多20条；不能因一篇九图或累计翻页而无界预取。
+    // 生产环境由视口观察器传入可见动态，不一次预取整面墙的所有历史图片。
     for (const post of posts.slice(0, 20)) {
       // 无有效照片的历史仍可读文字，不为其制造不存在的占位图片请求。
       if (!post.photos.length) continue;
-      completions.push(
-        new Promise((resolve) =>
-          this._wallCoverQueue.push({
-            // 首图任务与单条动态绑定，不把整组照片加入后台预取。
-            id: post.id,
-            babyId: post.babyId,
-            url: post.photos[0].photoUrl,
-            generation,
-            // 取消和失败都要结束该任务等待，不让页面加载悬挂。
-            resolve,
-          })
-        )
-      );
+      for (let index = 0; index < post.photos.length && index < 9; index++) {
+        // 再次进入时也经过私有缓存；路径若已被LRU淘汰，缓存层会重新下载。
+        completions.push(
+          new Promise((resolve) =>
+            this._wallCoverQueue.push({
+              // 每张绑定动态与原始索引，异步返回顺序不会打乱九宫格。
+              id: post.id,
+              babyId: post.babyId,
+              index,
+              url: post.photos[index].photoUrl,
+              generation,
+              // 取消和失败都要结束该任务等待，不让页面加载悬挂。
+              resolve,
+            })
+          )
+        );
+      }
     }
     // 每个任务携带动态和宝宝身份，回写只能补充仍在当前范围内的那条记录。
     // 所有批次复用同一组worker，旧请求尚在途时不会突破三个并发。
@@ -238,11 +280,75 @@ module.exports = {
     await Promise.all(completions);
   },
   /**
-   * 页面隐藏、切换或新筛选时撤销尚未启动的首图任务。
+   * 在原生视图渲染后观察动态，只有进入屏幕附近才下载九宫格图片。
+   * @param {Array<object>} posts 本次元数据批次，旧基础库降级时只加载此批。
+   * @param {number} generation 当前页面请求代次，过期观察器不可重新启动队列。
+   * @returns {Promise<void>} 观察器就绪即返回，不等待整页照片下载。
+   */
+  async observeWallPosts(posts, generation) {
+    // 不支持原生观察器的环境仍使用同一有界下载器，不改变鉴权路径。
+    if (typeof wx === 'undefined' || !wx.createIntersectionObserver)
+      return this.loadWallCovers(posts, generation);
+    wx.nextTick(() => {
+      // 标签切换或隐藏后到达的渲染回调不能恢复旧页面的网络请求。
+      if (generation !== this._wallGeneration || this.data.view !== 'photos' || this.data.gate)
+        return;
+      if (this._wallObserver) this._wallObserver.disconnect();
+      this._wallVisiblePosts = new Set();
+      // 一个观察器覆盖本页全部动态，分页后重新绑定，不为每张图创建监听器。
+      this._wallObserver = wx.createIntersectionObserver(this, { observeAll: true });
+      this._wallObserver
+        .relativeToViewport({ top: 160, bottom: 160 })
+        .observe('.wall-post', (entry) => {
+          // 每次回调都验证页面代次，不能依赖disconnect阻止已经排队的旧回调。
+          if (generation !== this._wallGeneration || this.data.view !== 'photos' || this.data.gate)
+            return;
+          const id = entry.dataset.id;
+          if (entry.intersectionRatio > 0) {
+            if (this._wallVisiblePosts.has(id)) return;
+            const post = this.data.wallPosts.find((item) => item.id === id);
+            if (!post) return;
+            this._wallVisiblePosts.add(id);
+            void this.loadWallCovers([post], generation);
+          } else {
+            // 离屏路径可能被20项缓存淘汰；再次进入重新取图，避免挂着失效路径。
+            this._wallVisiblePosts.delete(id);
+            this.setData({
+              wallPosts: this.data.wallPosts.map((post) =>
+                post.id === id
+                  ? { ...post, cover: '', localImages: post.photos.map(() => '') }
+                  : post
+              ),
+            });
+          }
+        });
+    });
+  },
+  /**
+   * 检查网格任务是否仍属于当前可见动态，开始及结束下载均要核对。
+   * @param {object} task 当前队列任务，携带动态ID及页面请求代次。
+   * @returns {boolean} 页面仍有家庭权限、代次未变且动态仍可见时为true。
+   */
+  wallImageTaskActive(task) {
+    // 不支持观察器时没有可见集合，仍以页面代次和授权状态保护回写。
+    // 缓存命中不代表可以展示，当前权限或视图变化也必须让旧任务失效。
+    return (
+      task.generation === this._wallGeneration &&
+      this.data.view === 'photos' &&
+      !this.data.gate &&
+      (!this._wallVisiblePosts || this._wallVisiblePosts.has(task.id))
+    );
+  },
+  /**
+   * 页面隐藏、切换或新筛选时撤销尚未启动的图片任务。
    * @returns {void} 在途请求允许结束，但不能再覆盖当前筛选数据。
    */
   cancelWallCovers() {
     this._wallGeneration = (this._wallGeneration || 0) + 1;
+    // 隐藏、切筛选和身份变更时一起停止视口监听，不能在旧视图继续启动下载。
+    if (this._wallObserver) this._wallObserver.disconnect();
+    this._wallObserver = null;
+    this._wallVisiblePosts = null;
     // 旧预览同时失效；新页面可以发起预览，旧请求结束时不得释放新请求的锁。
     this._wallPreviewing = null;
     // 清掉队列同时结束等待者，不能让旧loadPhotoWall永久挂起。
@@ -273,17 +379,66 @@ module.exports = {
     });
   },
   /**
+   * 记录多图的原始比例，使每行铺满且完整显示照片，不使用裁剪填充。
+   * @param {object} event 图片加载事件，含width/height、动态ID、照片索引及当前路径。
+   * @returns {void} 仅采纳当前可见图片的有效尺寸；过期和异常回调不更改布局。
+   */
+  wallPhotoLoaded(event) {
+    // 用户已离开或成员权限失效时，图片加载结束也不能回填私人动态。
+    if (this.data.view !== 'photos' || this.data.gate) return;
+    const { id, index, cover } = event.currentTarget.dataset;
+    const position = Number(index),
+      { width, height } = event.detail;
+    const ratio = width / height;
+    // 解码失败或过期索引不能改变其他照片；路径同时防止旧图片回调覆盖新图。
+    if (
+      !Number.isInteger(position) ||
+      !Number.isFinite(ratio) ||
+      ratio <= 0 ||
+      width <= 0 ||
+      height <= 0
+    )
+      return;
+    const post = this.data.wallPosts.find((item) => item.id === id);
+    if (
+      !post ||
+      position < 0 ||
+      position >= post.photos.length ||
+      post.localImages[position] !== cover
+    )
+      return;
+    const ratios = (post.imageRatios || []).slice();
+    // 布局更新可能再次触发原生加载通知，相同比例不重复setData造成循环。
+    if (ratios[position] === ratio) return;
+    ratios[position] = ratio;
+    this.setData({
+      wallPosts: this.data.wallPosts.map((item) =>
+        item === post
+          ? { ...item, imageRatios: ratios, imageRows: photoRows(item.photos.length, ratios) }
+          : item
+      ),
+    });
+  },
+  /**
    * 沙盒缓存被淘汰或图片暂不可用时恢复可点击加载入口。
    * @param {object} event image错误事件，dataset.id为当前动态ID。
    * @returns {void} 不自动循环重试下载，避免错误图片反复消耗网络。
    */
   wallCoverError(event) {
     // 图片错误只清除本机展示路径，不能删除墙帖或服务端持久图片。
-    const id = event.currentTarget.dataset.id;
+    const { id, index = 0, cover } = event.currentTarget.dataset;
+    if (this.data.view !== 'photos' || this.data.gate) return;
     // 当前共用私有缓存容量有限，较早图片失效时允许点击重新加载整组。
     this.setData({
       wallPosts: this.data.wallPosts.map((post) =>
-        post.id === id ? { ...post, cover: '', localImages: [] } : post
+        post.id === id &&
+        (!cover || post.localImages[Number(index)] === cover || post.cover === cover)
+          ? {
+              ...post,
+              cover: Number(index) === 0 ? '' : post.cover,
+              localImages: post.localImages.map((url, i) => (i === Number(index) ? '' : url)),
+            }
+          : post
       ),
     });
   },
@@ -430,6 +585,9 @@ module.exports = {
       // 上传成功不等于发布成功；仅在取得真实帖子ID后丢弃本地输入。
       this.setData({
         wallComposerOpen: false,
+        // 刚发布的动态可能不在当前宝宝筛选内，单独保留主动分享入口。
+        wallPublishedId: result.postId,
+        wallPublishedCover: draft.photos[0].path || '',
         wallDraft: { babyId: draft.babyId, text: '', photos: [] },
       });
       wx.showToast({ title: '家庭照片已发布', icon: 'none' });
@@ -480,7 +638,7 @@ module.exports = {
       if (!active()) return;
       // 每张都拿到真实本地地址后才打开整组预览，不让空文件冒充照片加载成功。
       if (urls.some((url) => !url)) throw new Error('照片暂未完整加载，请重试');
-      // 只在明确查看后显示本机缩略图，周期性家庭刷新不会下载整面照片墙。
+      // 主动预览复用这组本机路径，周期性家庭刷新仍不下载整面照片墙。
       if (!active()) return;
       this.setData({
         wallPosts: this.data.wallPosts.map((item) =>
@@ -521,7 +679,12 @@ module.exports = {
     try {
       await api.call('deletePhotoPost', { postId: id });
       // 请求失败前不做乐观删除，避免无权限时界面却伪装成操作成功。
-      this.setData({ wallPosts: this.data.wallPosts.filter((item) => item.id !== id) });
+      this.setData({
+        wallPosts: this.data.wallPosts.filter((item) => item.id !== id),
+        wallPublishedId: this.data.wallPublishedId === id ? '' : this.data.wallPublishedId,
+        wallPublishedCover: this.data.wallPublishedId === id ? '' : this.data.wallPublishedCover,
+        sharedPhotoId: this.data.sharedPhotoId === id ? '' : this.data.sharedPhotoId,
+      });
       wx.showToast({ title: '照片动态已删除', icon: 'none' });
     } catch (error) {
       wx.showToast({ title: error.message || '删除失败，请重试', icon: 'none' });

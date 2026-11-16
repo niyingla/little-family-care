@@ -4,7 +4,7 @@
 <import src="templates/forms.wxml" />
 <import src="templates/photo-wall.wxml" />
 <view class="page">
-  <view wx:if="{{!ready}}" class="loading">正在打开我家日常小事簿…</view>
+  <view wx:if="{{!ready}}" class="loading">正在打开双宝家暖心小事记…</view>
   <block wx:elif="{{gate}}">
     <view class="welcome-art">
       <view class="sun">☀</view>
@@ -13,7 +13,7 @@
       <view class="spark s2">✧</view>
     </view>
     <view class="eyebrow">LITTLE MOMENTS, TOGETHER</view>
-    <view class="welcome-title">我家日常小事簿</view>
+    <view class="welcome-title">双宝家暖心小事记</view>
     <view class="welcome-sub">
       <view>把照顾宝宝的小事，</view>
       <view>一起记在心上。</view>
@@ -62,7 +62,10 @@
           家庭尚未设置，请联系管理员完成初始化。
         </view>
       </block>
-      <view wx:else class="notice">家庭共享服务尚未准备好，可以先体验界面与任务功能。</view>
+      <view wx:elif="{{!cloudConfigured}}" class="notice">
+        家庭共享服务尚未准备好，可以先体验界面与任务功能。
+      </view>
+      <button wx:if="{{cloudConfigured && error}}" class="primary" bindtap="boot">重新连接</button>
       <button class="soft" bindtap="startDemo">先体验一下</button>
       <button class="text-button" bindtap="openReviewLogin" disabled="{{busy}}">
         审核专用登录
@@ -89,7 +92,7 @@
       <view>
         <view class="eyebrow">OUR LITTLE FAMILY</view>
         <view class="brand">
-          我家日常小事簿
+          双宝家暖心小事记
           <text class="brand-flower">✿</text>
         </view>
       </view>
@@ -141,9 +144,6 @@
           <image
             wx:if="{{item.picture}}"
             class="mini-avatar"
-            data-kind="baby"
-            data-id="{{item.id}}"
-            catchtap="previewFamilyAvatar"
             src="{{item.picture}}"
             mode="aspectFill"
           />
@@ -164,7 +164,7 @@
     <template
       wx:if="{{view === 'photos'}}"
       is="photoWall"
-      data="{{demo,busy,wallPosts,wallCursor,wallLoading,wallNotice,wallBabyOptions,wallBabyIndex,wallComposerBabies,wallComposerIndex,wallComposerOpen,wallDraft,wallUploading}}"
+      data="{{demo,busy,wallPosts,wallCursor,wallLoading,wallNotice,wallBabyOptions,wallBabyIndex,wallComposerBabies,wallComposerIndex,wallComposerOpen,wallDraft,wallUploading,wallPublishedId,sharedPhotoId}}"
     />
     <template
       wx:if="{{view === 'family'}}"

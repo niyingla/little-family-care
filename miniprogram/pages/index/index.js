@@ -1,5 +1,6 @@
 const d = require('../../utils/domain');
 const api = require('../../utils/client');
+const { CONNECTION_ERROR } = require('../../utils/transport');
 const EMPTY_TASK = require('../../utils/forms').emptyTask;
 const timeline = require('./controllers/timeline');
 const tasks = require('./controllers/tasks');
@@ -13,6 +14,7 @@ const photoWall = require('./controllers/photo-wall');
 const review = require('./controllers/review');
 const { shareTaskCard } = require('../../utils/task-feedback');
 const { createActivityLogger, instrumentPage } = require('../../utils/activity-client');
+const STARTUP_RETRY_DELAY_MS = 800;
 
 Page(
   instrumentPage({
@@ -28,6 +30,7 @@ Page(
     ...review,
     data: {
       ready: false,
+      cloudConfigured: false,
       demo: false,
       reviewMode: false,
       gate: true,
@@ -54,6 +57,9 @@ Page(
       error: '',
       sharedTaskId: '',
       sharedTaskNotice: '',
+      sharedPhotoId: '',
+      wallPublishedId: '',
+      wallPublishedCover: '',
       modal: '',
       form: EMPTY_TASK(),
       babyForm: { name: '', avatar: '', birthDate: '' },
@@ -109,11 +115,13 @@ Page(
      * @returns {Promise<void>} 初始化完成后记录当前页面访问，失败由页面展示。
      */
     async onLoad(query) {
-      // 邀请链接只携带随机token，申请人仍需管理员确认。
+      // 邀请链接只携带随机token，受邀人接受后由服务端原子校验并加入。
       this.setData({ token: (query && query.invite) || '' });
       this.receiveSharedTask(query);
+      this.receiveSharedPhoto(query);
       await this.boot();
-      this.recordActivity({ kind: 'page_view', view: this.data.gate ? 'gate' : this.data.view });
+      if (!this._unloaded)
+        this.recordActivity({ kind: 'page_view', view: this.data.gate ? 'gate' : this.data.view });
     },
     /**
      * 恢复前台同步和页面访问记录。
@@ -124,6 +132,9 @@ Page(
       if (this.data.ready)
         this.recordActivity({ kind: 'page_view', view: this.data.gate ? 'gate' : this.data.view });
       if (this.data.ready && !this.data.gate) this.refresh();
+      // 从原生图片预览或微信聊天返回时，恢复可见网格监听，不下载离屏历史。
+      if (!this.data.gate && this.data.view === 'photos')
+        void this.observeWallPosts(this.data.wallPosts, this._wallGeneration);
       // 定期拉取可见页面，家人操作后会同步；不在后台持续运行。
       clearInterval(this._poll);
       this._poll = setInterval(() => {
@@ -147,6 +158,8 @@ Page(
      * @returns {void} 已卸载页面不再保留待发送事件。
      */
     onUnload() {
+      // 页面已销毁时，进行中的首次连接不再重试或更新旧实例。
+      this._unloaded = true;
       // 实例销毁时清理两类计时器，防止旧页面重复同步和重复上报。
       clearInterval(this._poll);
       this.cancelWallCovers();
@@ -159,10 +172,12 @@ Page(
     async onPullDownRefresh() {
       try {
         // 照片墙手动刷新只更新动态元数据，仍不下载历史图片。
-        if (!this.data.gate && this.data.view === 'photos') await this.loadPhotoWall(true);
+        if (!this.data.gate && this.data.view === 'photos' && !this._sharedPhoto)
+          await this.loadPhotoWall(true);
         else await (this.data.gate ? this.boot() : this.refresh());
         // 网络恢复后继续未完成的卡片定位；请求失败时仍保留目标供下次重试。
         if (!this.data.gate) await this.openSharedTask();
+        if (!this.data.gate) await this.openSharedPhoto();
       } finally {
         // 下拉动画独立于业务请求，失败或定位不到事项也必须结束。
         wx.stopPullDownRefresh();
@@ -170,20 +185,37 @@ Page(
     },
 
     /**
-     * 从真实后端确认本人是否已加入家庭，再加载成员可访问的数据。
-     * @returns {Promise<void>} 更新欢迎页或家庭页；失败保留可见错误提示。
+     * 初始化家庭入口，合并首屏、重试按钮和下拉刷新同时发起的连接。
+     * @returns {Promise<void>} 当前初始化完成后更新家庭页或展示错误。
      */
-    async boot() {
-      // 每次重试重新判断配置及身份，旧错误不代表本次连接也会失败。
-      this.setData({ error: '', reviewMode: api.isReviewMode() });
-      if (!api.config.apiBaseUrl && !api.config.envId && !api.config.cloudRunEnvId) {
+    boot() {
+      // 下拉刷新也复用正在连接的请求，避免先结束下拉动画或发出重复初始化。
+      if (!this._bootPromise)
+        this._bootPromise = this.connectFamily().finally(() => {
+          // 成功、失败都释放标记，后续点击可以重新连接。
+          this._bootPromise = null;
+        });
+      return this._bootPromise;
+    },
+
+    /**
+     * 从真实后端确认成员身份，再加载该身份可访问的资料。
+     * @returns {Promise<void>} 连接失败时保留重试入口，成功后恢复原有成员、邀请与分享流程。
+     */
+    async connectFamily() {
+      const { apiBaseUrl, envId, cloudRunEnvId, cloudRunService } = api.config;
+      const cloudConfigured = !!(apiBaseUrl || envId || cloudRunEnvId || cloudRunService);
+      // 连接过程中保留首屏等待状态，避免短暂中断被显示为未配置服务。
+      this.setData({ ready: false, cloudConfigured, error: '', reviewMode: api.isReviewMode() });
+      if (!cloudConfigured) {
         // 未配置共享服务时明确留在欢迎页，示例只能由用户主动进入。
         this.setData({ ready: true, gate: true, cloudAvailable: false });
         return;
       }
       try {
         // bootstrap只提供当前用户状态，邀请加入成功后成员权限立即生效。
-        const status = await api.call('bootstrap');
+        const status = await this.loadFamilyAccess();
+        if (this._unloaded) return;
         this.setData({
           ready: true,
           gate: !status.member,
@@ -194,14 +226,38 @@ Page(
           // 先取得授权快照再处理卡片，分享路径本身不授予成员访问权限。
           await this.refresh();
           await this.openSharedTask();
+          await this.openSharedPhoto();
         } else if (this.data.token && !status.canCreate) {
           // 邀请链接只传令牌，登录后才读取该邀请的展示资料。
           await this.loadInvitePreview();
         }
       } catch (error) {
+        if (this._unloaded) return;
         // 初始化失败仍完成首屏加载，让用户能够看到错误并手动重试。
         if (this.handleReviewSessionError(error)) return;
         this.setData({ ready: true, error: error.message });
+      }
+    },
+
+    /**
+     * 获取当前成员状态，遇到传输失败时等待片刻后重试一次。
+     * @returns {Promise<object|undefined>} 服务端成员状态，页面销毁时停止等待和重试。
+     * @throws {Error} 业务拒绝或第二次连接失败时交由欢迎页处理。
+     */
+    async loadFamilyAccess() {
+      const started = Date.now();
+      try {
+        return await api.call('bootstrap');
+      } catch (error) {
+        // 只为只读的成员状态检查重试，权限拒绝、配置错误均立即交回页面。
+        if (error.code !== CONNECTION_ERROR) throw error;
+        if (this._unloaded) return;
+        // 冷容器或网络短暂不可达时给服务一个恢复窗口，日志只留阶段及耗时。
+        console.warn('家庭服务首次连接失败，准备重试', { elapsedMs: Date.now() - started });
+        await new Promise((resolve) => setTimeout(resolve, STARTUP_RETRY_DELAY_MS));
+        if (this._unloaded) return;
+        // 如果上一轮登录请求失败，客户端自动获取新的一次性凭证。
+        return api.call('bootstrap');
       }
     },
 
@@ -246,6 +302,9 @@ Page(
         wallCursor: '',
         wallDraft: { babyId: '', text: '', photos: [] },
         wallComposerOpen: false,
+        wallPublishedId: '',
+        wallPublishedCover: '',
+        sharedPhotoId: '',
         // 关闭旧示例编辑器，避免尚未保存的示例表单被提交到真实家庭。
         modal: '',
       });
@@ -360,6 +419,9 @@ Page(
             wallCursor: '',
             wallDraft: { babyId: '', text: '', photos: [] },
             wallComposerOpen: false,
+            wallPublishedId: '',
+            wallPublishedCover: '',
+            sharedPhotoId: '',
           });
         }
         // 轮询仍保留错误状态，但不持续打断用户。
@@ -405,11 +467,14 @@ Page(
     },
 
     /**
-     * 生成用户主动选择收件人的邀请或具体事项卡片。
-     * @param {object} e 微信分享事件，按钮dataset.id可指向已授权读取的事项。
+     * 生成用户主动选择收件人的邀请、具体事项或照片动态卡片。
+     * @param {object} e 微信分享事件，dataset.kind区分照片，id指向已授权读取的内容。
      * @returns {object} 微信卡片标题与页面路径，不携带成员身份或越权参数。
      */
     onShareAppMessage(e) {
+      const dataset = (e && e.target && e.target.dataset) || {};
+      // 只有动态按钮能启用照片封面，右上角菜单仍分享小程序入口。
+      if (dataset.kind === 'photo') return this.buildWallShareCard(dataset.id);
       // 平台发送的分享卡片由用户手动选择收件人；不会自动私信或拉人入家。
       if (this.data.modal === 'invite' && this.data.inviteToken && !this.data.demo)
         return {
@@ -422,7 +487,7 @@ Page(
       if (row && !this.data.demo) return shareTaskCard(row, this.data.date);
       // 右上角菜单等没有具体事项的分享只打开首页，不臆造任务定位信息。
       return {
-        title: '我家日常小事簿 · 一起照顾宝宝',
+        title: '双宝家暖心小事记 · 一起照顾宝宝',
         path: '/pages/index/index',
       };
     },

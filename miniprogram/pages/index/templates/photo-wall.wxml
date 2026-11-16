@@ -92,8 +92,28 @@
       <text>⌄</text>
     </view>
   </picker>
+  <view wx:if="{{wallPublishedId && !demo}}" class="notice wall-share-success">
+    <text>已发布 ♡ 聊天里的分享卡片会显示第一张照片。</text>
+    <button
+      class="text-button"
+      open-type="share"
+      data-kind="photo"
+      data-id="{{wallPublishedId}}"
+      disabled="{{busy}}"
+    >
+      分享到群聊
+    </button>
+  </view>
   <view wx:if="{{wallNotice}}" class="notice">{{wallNotice}}</view>
-  <view wx:for="{{wallPosts}}" wx:key="id" class="card" wx:for-item="post">
+  <button wx:if="{{sharedPhotoId}}" class="soft" bindtap="openPhotoWall">查看全部照片</button>
+  <view
+    wx:for="{{wallPosts}}"
+    wx:key="id"
+    class="card wall-post {{sharedPhotoId === post.id ? 'wall-post-shared' : ''}}"
+    wx:for-item="post"
+    id="photo-{{post.id}}"
+    data-id="{{post.id}}"
+  >
     <view class="section-row">
       <view class="section-title">
         {{post.authorName}}
@@ -114,54 +134,77 @@
       {{post.timeLabel}} {{post.source === 'completion' ? '· 完成照护时记录' : ''}}
     </view>
     <view style="white-space: pre-wrap; line-height: 1.7; margin: 16rpx 0">{{post.text}}</view>
-    <view
-      wx:if="{{post.cover}}"
-      class="wall-cover-frame"
-      style="position: relative; margin-top: 16rpx; height: 0; padding-top: {{(post.coverRatio || 1) * 100}}%"
-    >
-      <image
-        class="wall-cover"
-        src="{{post.cover}}"
-        mode="aspectFit"
-        style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 20rpx"
+    <view class="wall-post-media">
+      <view
+        wx:if="{{post.photos.length === 1}}"
+        class="wall-cover-frame"
+        style="padding-top: {{(post.coverRatio || 1) * 100}}%"
         data-id="{{post.id}}"
-        data-cover="{{post.cover}}"
         data-index="0"
         bindtap="previewWallPost"
-        bindload="wallCoverLoaded"
-        binderror="wallCoverError"
-      />
-      <view
-        style="
-          position: absolute;
-          right: 16rpx;
-          bottom: 16rpx;
-          padding: 8rpx 16rpx;
-          border-radius: 20rpx;
-          background: rgba(0, 0, 0, 0.5);
-          color: white;
-        "
       >
-        {{post.photoCount}} 张照片
+        <image
+          wx:if="{{post.cover}}"
+          class="wall-cover"
+          src="{{post.cover}}"
+          mode="aspectFit"
+          data-id="{{post.id}}"
+          data-cover="{{post.cover}}"
+          data-index="0"
+          bindload="wallCoverLoaded"
+          binderror="wallCoverError"
+        />
+        <view wx:else class="wall-image-placeholder">点击查看照片</view>
+      </view>
+      <view wx:elif="{{post.photos.length > 1}}" class="wall-grid">
+        <view
+          wx:for="{{post.imageRows}}"
+          wx:for-item="row"
+          wx:key="id"
+          class="wall-grid-row"
+          style="padding-top: calc((100% - {{row.gap}}rpx) / {{row.ratio}})"
+        >
+          <view class="wall-grid-row-content" style="column-gap: {{row.gapSize}}rpx">
+            <view
+              wx:for="{{row.pictures}}"
+              wx:for-item="picture"
+              wx:key="index"
+              class="wall-grid-tile"
+              style="flex: {{picture.ratio}} 1 0%"
+              data-id="{{post.id}}"
+              data-index="{{picture.index}}"
+              bindtap="previewWallPost"
+            >
+              <image
+                wx:if="{{post.localImages[picture.index]}}"
+                class="wall-grid-image"
+                src="{{post.localImages[picture.index]}}"
+                mode="aspectFit"
+                data-id="{{post.id}}"
+                data-index="{{picture.index}}"
+                data-cover="{{post.localImages[picture.index]}}"
+                bindload="wallPhotoLoaded"
+                binderror="wallCoverError"
+              />
+              <view wx:else class="wall-image-placeholder">{{picture.index + 1}} · 点击查看</view>
+            </view>
+          </view>
+        </view>
       </view>
     </view>
-    <view wx:elif="{{post.localImages.length}}" style="display: flex; flex-wrap: wrap; gap: 12rpx">
-      <image
-        class="wall-grid-image"
-        wx:for="{{post.localImages}}"
-        wx:for-item="picture"
-        wx:key="*this"
-        src="{{picture}}"
-        mode="aspectFit"
-        style="width: 30%; height: 180rpx; border-radius: 16rpx; background: #f6f2e9"
+    <view class="wall-post-actions">
+      <text class="muted">{{post.photos.length}} 张照片 · 点击放大</text>
+      <button
+        wx:if="{{!demo}}"
+        class="text-button"
+        open-type="share"
+        data-kind="photo"
         data-id="{{post.id}}"
-        data-index="{{index}}"
-        bindtap="previewWallPost"
-      />
+        disabled="{{busy}}"
+      >
+        带首图分享
+      </button>
     </view>
-    <button wx:else class="soft" data-id="{{post.id}}" bindtap="previewWallPost">
-      📷 查看 {{post.photoCount}} 张照片
-    </button>
   </view>
   <view wx:if="{{wallLoading}}" class="muted">正在翻开宝宝的小日常…</view>
   <view wx:if="{{!wallLoading && !wallPosts.length && !wallCursor && !wallNotice}}" class="empty">
@@ -177,6 +220,6 @@
     加载更早的照片
   </button>
   <view class="muted footer-note">
-    每页只加载动态首图，点击可查看整组照片。删除动态不会抹去事项执行历史。
+    多张照片一起展示，点击可放大、左右滑动查看。仅已加入的家人可查看分享动态。
   </view>
 </template>

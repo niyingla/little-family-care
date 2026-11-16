@@ -1,3 +1,16 @@
+const CONNECTION_ERROR = 'FAMILY_CONNECTION_FAILED';
+
+/**
+ * 将传输异常转换为可识别的家庭服务连接错误。
+ * @returns {Error} 带稳定错误码的提示，不包含平台原始响应或请求内容。
+ */
+function connectionError() {
+  const error = new Error('家庭服务暂时连接不上，请稍后重试');
+  // 页面用错误码区分传输中断和服务端业务拒绝，不解析提示文案。
+  error.code = CONNECTION_ERROR;
+  return error;
+}
+
 /**
  * 创建可配置的后端入口，云托管与自有HTTPS域名复用同一业务协议。
  * @param {object} config 云环境ID、服务名或已备案HTTPS接口地址。
@@ -78,7 +91,7 @@ function createTransport(config, platform, session = {}) {
         });
       } catch (_) {
         // 平台原始异常可能含环境与网络信息，页面只获得固定的重试提示。
-        throw new Error('家庭服务暂时连接不上，请稍后重试');
+        throw connectionError();
       }
     }
     // 自有域名必须使用HTTPS，会话令牌与家庭数据不通过明文传输。
@@ -90,9 +103,9 @@ function createTransport(config, platform, session = {}) {
         ...parameters,
         url: config.apiBaseUrl.replace(/\/$/, '') + target,
         success: resolve,
-        fail: () => reject(new Error('家庭服务暂时连接不上，请稍后重试')),
+        fail: () => reject(connectionError()),
       })
     );
   };
 }
-module.exports = { createTransport };
+module.exports = { createTransport, CONNECTION_ERROR };

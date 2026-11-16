@@ -21,6 +21,7 @@ function clearIdentityPage(page, reviewMode) {
   page._invitePreview = null;
   // 分享定位含原家庭事项及日期，不能在新身份初始化后继续消费。
   page._sharedTask = null;
+  page._sharedPhoto = null;
   page.setData({
     gate: true,
     // 旧onLoad等回调即使重新创建logger也保持禁用，只有新页面可信bootstrap能恢复上报。
@@ -61,6 +62,9 @@ function clearIdentityPage(page, reviewMode) {
     wallLoading: false,
     wallUploading: false,
     wallNotice: '',
+    wallPublishedId: '',
+    wallPublishedCover: '',
+    sharedPhotoId: '',
     // 隐藏编辑器里的宝宝、任务及生日同样是私有资料，不能带入另一模式提交。
     modal: '',
     form: emptyTask(),

@@ -816,7 +816,7 @@ test('重新进入照片墙可以新建预览，旧请求finally不能释放新�
   assert.equal(previews, 1);
 });
 
-test('首图加载前元数据立即可见，每批只取首图且全页最多3个并发', async (t) => {
+test('无视口API时元数据先显示，网格整组下载仍保持全页最多3个并发', async (t) => {
   const controller = require('../miniprogram/pages/index/controllers/photo-wall');
   const api = require('../miniprogram/utils/client');
   const previous = { call: api.call, load: api.loadPrivateImage };
@@ -865,8 +865,24 @@ test('首图加载前元数据立即可见，每批只取首图且全页最多3�
   }
   await loading;
   assert.equal(peak, 3);
-  assert.deepEqual(requested.sort(), ['first-0', 'first-1', 'first-2', 'first-3', 'first-4']);
+  assert.deepEqual(requested.sort(), [
+    'first-0',
+    'first-1',
+    'first-2',
+    'first-3',
+    'first-4',
+    'second-0',
+    'second-1',
+    'second-2',
+    'second-3',
+    'second-4',
+  ]);
   assert.ok(page.data.wallPosts.every((post) => post.cover.startsWith('/local/first-')));
+  assert.ok(
+    page.data.wallPosts.every(
+      (post) => post.localImages.length === 2 && post.localImages.every(Boolean)
+    )
+  );
 });
 
 test('切换筛选后旧请求失败不能覆盖新页', async (t) => {

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createRequire } = require('node:module');
 const { createTransport } = require('../miniprogram/utils/transport');
 const { createAvatarCache } = require('../miniprogram/utils/avatar-cache');
 const media = require('../miniprogram/utils/media-policy');
@@ -140,6 +141,77 @@ function fixture(configOverride = {}) {
     wechatLogins: () => wechatLogins,
   };
 }
+
+function familyPage(f) {
+  const index = path.join(__dirname, '../miniprogram/pages/index/index.js');
+  const localRequire = createRequire(index);
+  let definition;
+  vm.runInNewContext(fs.readFileSync(index, 'utf8'), {
+    Page: (value) => (definition = value),
+    require: (name) => (name === '../../utils/client' ? f.api : localRequire(name)),
+    console: { warn() {} },
+    setTimeout,
+  });
+  return {
+    ...definition,
+    data: structuredClone(definition.data),
+    setData: function (update) {
+      Object.assign(this.data, update);
+    },
+    refresh: async () => true,
+    recordActivity() {},
+  };
+}
+
+test('首次打开遇到传输中断时使用新微信登录凭证恢复，重复进入共用同一次连接', async () => {
+  const f = fixture();
+  const page = familyPage(f);
+  let firstRequestFail;
+  f.platform.login = ({ success }) => success({ code: `login-${f.calls.length + 1}` });
+  f.state.handler = ({ path }) => {
+    if (path === '/api/login' && f.calls.length === 1)
+      return new Promise((_, reject) => (firstRequestFail = reject));
+  };
+
+  const opening = page.onLoad({});
+  await Promise.resolve();
+  const duplicate = page.boot();
+  firstRequestFail(new Error('cloud transport interrupted'));
+  await Promise.all([opening, duplicate]);
+
+  assert.deepEqual(
+    f.calls.map(({ path, data }) => [path, data.code || data.action]),
+    [
+      ['/api/login', 'login-1'],
+      ['/api/login', 'login-2'],
+      ['/api/call', 'bootstrap'],
+    ]
+  );
+  assert.equal(page.data.ready, true);
+  assert.equal(page.data.gate, false);
+  assert.equal(page.data.error, '');
+});
+
+test('首次打开连续中断后仍提供真实服务重连，业务拒绝不自动重试', async () => {
+  const f = fixture();
+  const page = familyPage(f);
+  f.state.handler = ({ path }) => {
+    if (path === '/api/call') return Promise.reject(new Error('cloud transport interrupted'));
+  };
+  await page.onLoad({});
+  assert.equal(f.calls.filter(({ data }) => data.action === 'bootstrap').length, 2);
+  assert.equal(page.data.cloudConfigured, true);
+  assert.equal(page.data.gate, true);
+  assert.equal(page.data.demo, false);
+  assert.match(page.data.error, /家庭服务暂时连接不上/);
+
+  f.state.handler = ({ path }) => {
+    if (path === '/api/call') return { statusCode: 403, data: { ok: false, message: '无权访问' } };
+  };
+  await page.boot();
+  assert.equal(f.calls.filter(({ data }) => data.action === 'bootstrap').length, 3);
+  assert.equal(page.data.error, '无权访问');
+});
 
 test('审核账号失败不切换会话、不借正式微信登录，凭据不存储或写日志', async () => {
   const f = fixture();

@@ -1,7 +1,7 @@
 {
   "pages": ["pages/index/index", "pages/review/index"],
   "window": {
-    "navigationBarTitleText": "我家日常小事簿",
+    "navigationBarTitleText": "双宝家暖心小事记",
     "navigationBarBackgroundColor": "#FCF8F1",
     "navigationBarTextStyle": "black",
     "backgroundColor": "#FCF8F1",
