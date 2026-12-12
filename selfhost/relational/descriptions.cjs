@@ -38,7 +38,6 @@ const TABLES = {
   care_records: '旧版聚合文档备份，仅用于核对及受控回滚，正式服务不再写入',
 };
 const FIELDS = {
-  claimed_at: '认领时间，UTC时间字符串',
   comment_text: '评论正文，最多200字，仅家庭内可见',
   reply_to: '被回复评论的唯一编号，空表示直接评论照片',
   reply_name: '回复时对方的家庭称呼',
@@ -174,6 +173,9 @@ function description(table, column) {
   // 元数据修缮与新建表使用同一份解释，不能用未知标识符触发任意表变更。
   if (!Object.hasOwn(TABLES, table)) throw new Error('缺少业务表中文说明');
   if (!column) return TABLES[table];
+  // 家人接手当天的事项和提醒程序领取待发消息共用列名，两个时间的业务含义不同。
+  if (column === 'claimed_at' && table === 'care_task_claims')
+    return '家人认领当日事项的时间，UTC ISO8601字符串';
   if (column === 'author_id' && ['care_post_comments', 'care_growth_records'].includes(table))
     return '填写此记录的家庭成员编号，由服务端会话确定';
   if (!Object.hasOwn(FIELDS, column)) throw new Error('缺少数据库字段中文说明');

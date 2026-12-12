@@ -15,6 +15,14 @@ const { assertLegacyLayout } = require('../selfhost/mysql-repository.cjs');
 const { createService } = require('../server/service.cjs');
 const { schemaStatements } = require('../selfhost/relational/schema.cjs');
 
+test('事项认领与通知领取的同名时间列按表生成说明', () => {
+  // 两张表共享字段名，直接检查生成的建表语句，避免后定义的说明覆盖前者。
+  const statements = schemaStatements();
+  const ddl = (table) => statements.find((sql) => sql.includes('`' + table + '` ('));
+  assert.match(ddl('care_task_claims'), /claimed_at.*家人认领当日事项/);
+  assert.match(ddl('care_messages'), /claimed_at.*消息被领取/);
+});
+
 test('所有业务表的 utf8mb4 联合索引均可在 3072 字节限制内创建', () => {
   // SQLite 演练会移除 MySQL 二级索引，单独按真实列声明检查最坏长度。
   let checked = 0;
