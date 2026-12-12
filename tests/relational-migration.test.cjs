@@ -13,6 +13,28 @@ const {
 const { parseArguments } = require('../scripts/migrate-storage.cjs');
 const { assertLegacyLayout } = require('../selfhost/mysql-repository.cjs');
 const { createService } = require('../server/service.cjs');
+const { schemaStatements } = require('../selfhost/relational/schema.cjs');
+
+test('所有业务表的 utf8mb4 联合索引均可在 3072 字节限制内创建', () => {
+  // SQLite 演练会移除 MySQL 二级索引，单独按真实列声明检查最坏长度。
+  let checked = 0;
+  for (const sql of schemaStatements()) {
+    const widths = new Map();
+    for (const [, name, type, chars] of sql.matchAll(
+      /`(\w+)` (VARCHAR\((\d+)\)|INT|TINYINT|BIGINT)/g
+    )) {
+      // 数量和位置用定长整数，普通文本按每字符最多四个字节计算。
+      widths.set(name, chars ? 4 * Number(chars) : { INT: 4, TINYINT: 1, BIGINT: 8 }[type]);
+    }
+    for (const [, columns] of sql.matchAll(/KEY idx_\d+ \(([^)]+)\)/g)) {
+      const keys = columns.replaceAll('`', '').split(',');
+      const size = keys.reduce((sum, key) => sum + widths.get(key.trim()), 0);
+      assert.ok(size <= 3072, sql.split('(')[0] + ' ' + columns + ' ' + size);
+      checked++;
+    }
+  }
+  assert.ok(checked > 0);
+});
 
 /**
  * 使用实际SQLite事务验证分表SQL行为，适配的仅是两种数据库的DDL与upsert语法。
