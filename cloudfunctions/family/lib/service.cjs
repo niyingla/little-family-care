@@ -2,7 +2,9 @@ const d = require('./domain');
 const { createActivityRecorder } = require('./activity.cjs');
 const { normalizeBirthday, birthdayOccurrences, birthdayDue } = require('./birthdays.cjs');
 const { addCompletion } = require('./photo-wall.cjs');
+const { createJournal } = require('./journal.cjs');
 const MUTATION_ACTIONS = [
+  'setClaim',
   'saveBaby',
   'saveTask',
   'setPinned',
@@ -15,6 +17,10 @@ const MUTATION_ACTIONS = [
 ];
 // 日志名称复用执行入口的业务白名单，不能持久化未知请求传入的任意文本。
 const BUSINESS_ACTIONS = new Set([
+  'familyJournal',
+  'addGrowth',
+  'deleteGrowth',
+  'calendarBirthdays',
   'createHome',
   'applyInvite',
   'makeInvite',
@@ -34,6 +40,7 @@ function createService(repo, options) {
   // 时间、随机数和微信发送均由可信运行时注入，客户端不能替换这些业务边界。
   const { now, randomId, hash, ownerOpenId, templateId, sendMessage } = options;
   const uid = (openid) => hash(openid).slice(0, 32);
+  const journal = createJournal(repo, { now, randomId, uid, readMember });
   // 所有操作复用同一身份派生和审计仓库，避免读写对成员归属采用不同标准。
   const activity = createActivityRecorder({ repo, now, randomId });
   const check = (condition, message) => {
@@ -265,8 +272,9 @@ function createService(repo, options) {
       }
       // 配置先写入同一事务草稿；后续照片墙或消息入队失败仍会整体回滚。
       await tx.put('care_home', 'home', next.home);
-      // 仅执行和催办产生当天记录，资料编辑不能制造新的日执行历史。
-      if (action === 'complete' || action === 'nudge') await tx.put('care_days', date, next.day);
+      // 执行、认领和催办落到当天，资料编辑不能制造新的日执行历史。
+      if (['complete', 'nudge', 'setClaim'].includes(action))
+        await tx.put('care_days', date, next.day);
       if (action === 'nudge') {
         // 催办收件人取领域结果，客户端无法借通知入口指定任意微信用户。
         const { row, recipientId, eventId } = next.result;
@@ -548,6 +556,7 @@ function createService(repo, options) {
     const actorId = uid(openid);
     // 客户端埋点仅进入受限记录器，不能冒充服务器业务执行成功。
     if (action === 'recordActivity') return activity.client(actorId, data);
+    if (Object.hasOwn(journal, action)) return journal[action](openid, data);
     if (action === 'bootstrap') {
       // 未入家用户只查询自己的状态，不能通过初始化接口读取成员和宝宝信息。
       const home = await repo.get('care_home', 'home');

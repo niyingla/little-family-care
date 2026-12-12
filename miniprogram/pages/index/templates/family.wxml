@@ -1,6 +1,5 @@
 <template name="family">
   <view class="family-hero">
-    <view class="eyebrow">A LITTLE TEAM, A LOT OF LOVE</view>
     <view class="hero-title">我们一起，慢慢长大。</view>
     <view class="muted">家里有 {{babies.length}} 位宝宝，{{members.length}} 位家人相伴。</view>
   </view>
@@ -21,6 +20,9 @@
       />
       <view wx:else class="profile-avatar default-avatar">{{item.initial}}</view>
       <view class="baby-name">{{item.name}}</view>
+      <button wx:if="{{!demo}}" class="growth-link" data-id="{{item.id}}" bindtap="openJournal">
+        成长记录与时间轴 ›
+      </button>
       <view wx:if="{{item.birthDate}}" class="muted footnote">{{item.birthDate}} 出生</view>
       <button wx:if="{{owner}}" class="baby-edit" data-id="{{item.id}}" bindtap="openBaby">
         编辑宝宝资料
@@ -30,7 +32,7 @@
   <view wx:if="{{!babies.length}}" class="empty">先给宝宝取个名字、选张头像吧 ♡</view>
   <view class="section-row">
     <view class="section-title">家人列表 · {{members.length}}人</view>
-    <button wx:if="{{owner}}" class="small-primary" bindtap="openInvite" disabled="{{busy}}">
+    <button wx:if="{{owner&&!demo}}" class="small-primary" bindtap="openInvite" disabled="{{busy}}">
       邀请家人
     </button>
   </view>
@@ -56,7 +58,7 @@
         </view>
         <view wx:else class="muted footnote">生日未填写</view>
         <button
-          wx:if="{{item.canEditAvatar && !item.isSelf}}"
+          wx:if="{{!demo && item.canEditAvatar && !item.isSelf}}"
           class="text-button"
           size="mini"
           data-id="{{item.id}}"
@@ -66,7 +68,7 @@
           修改头像
         </button>
         <button
-          wx:if="{{item.canEditBirthday && !item.isSelf}}"
+          wx:if="{{!demo && item.canEditBirthday && !item.isSelf}}"
           class="text-button"
           size="mini"
           data-id="{{item.id}}"
@@ -78,7 +80,7 @@
       </view>
       <text wx:if="{{item.isOwner}}" class="owner-label">管理员</text>
       <button
-        wx:elif="{{owner}}"
+        wx:elif="{{owner && !demo}}"
         class="text-button muted"
         size="mini"
         data-id="{{item.id}}"
@@ -91,7 +93,7 @@
       只有管理员能邀请和移除家人。邀请卡片24小时有效，仅供一人加入；移除后需管理员重新邀请。
     </view>
   </view>
-  <view class="card">
+  <view class="card" wx:if="{{!demo}}">
     <button class="text-button" bindtap="toggleProfileEditor" disabled="{{busy}}">
       {{profileEditorOpen ? '收起我的资料 ⌃' : '编辑我的资料 ⌄'}}
     </button>
@@ -125,7 +127,7 @@
       </button>
     </view>
   </view>
-  <view class="card reminder-card">
+  <view class="card reminder-card" wx:if="{{!demo}}">
     <view class="section-title">给我发微信提醒</view>
     <view class="muted">
       {{configured ? (subscribed ? '已记录你的授权，发送次数以微信可用额度为准。' :
@@ -146,4 +148,7 @@
       <text class="muted">{{item.label}}</text>
     </view>
   </view>
+  <button wx:if="{{demo}}" class="text-button" bindtap="openReviewLogin" disabled="{{busy}}">
+    审核专用登录
+  </button>
 </template>

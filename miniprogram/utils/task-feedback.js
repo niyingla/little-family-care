@@ -1,4 +1,6 @@
+// @media-begin
 const d = require('./domain');
+// @media-end
 
 /**
  * 为实际完成操作提供轻提示，家庭事项不错误套用某位宝宝的名称。
@@ -10,6 +12,8 @@ function completionMessage(row) {
   return `辛苦了，感谢你对${subject}的付出 ♡`;
 }
 
+module.exports = { completionMessage };
+// @media-begin
 /**
  * 创建用户手动转发的具体事项卡片，不通过分享赋予家庭访问权限。
  * @param {object} row 当前家人有权读取的任务，id来自服务端。
@@ -35,4 +39,5 @@ function readSharedTask(query, today) {
   // 旧卡片仅允许查看对应历史，不将过期事项变成今天的新任务。
   return d.validDate(date) && date <= today ? { id: query.task, date } : null;
 }
-module.exports = { completionMessage, shareTaskCard, readSharedTask };
+Object.assign(module.exports, { shareTaskCard, readSharedTask });
+// @media-end

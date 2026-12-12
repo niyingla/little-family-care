@@ -1,7 +1,7 @@
 <template name="photoWall">
   <view class="section-row">
     <view class="section-title">家庭照片墙 ♡</view>
-    <text class="muted">一起珍藏小美好</text>
+    <button wx:if="{{!demo}}" class="growth-link" bindtap="openJournal">那年今日 ›</button>
   </view>
   <button
     wx:if="{{wallComposerBabies.length && !wallComposerOpen}}"
@@ -193,7 +193,10 @@
       </view>
     </view>
     <view class="wall-post-actions">
-      <text class="muted">{{post.photos.length}} 张照片 · 点击放大</text>
+      <text class="muted">{{post.photos.length}} 张照片</text>
+      <button wx:if="{{!demo}}" class="text-button" data-id="{{post.id}}" bindtap="openComment">
+        评论 {{post.commentCount || ''}}
+      </button>
       <button
         wx:if="{{!demo}}"
         class="text-button wall-like-button {{post.likedByMe ? 'wall-like-active' : ''}}"
@@ -218,6 +221,58 @@
     <view wx:if="{{post.likes.length}}" class="wall-likes">
       <text class="wall-likes-heart">♡</text>
       <text class="wall-likes-names">{{post.likesLabel}}</text>
+    </view>
+    <view wx:if="{{post.commentCount}}" class="comments">
+      <button
+        wx:if="{{post.commentCount>post.comments.length}}"
+        class="text-button"
+        data-id="{{post.id}}"
+        bindtap="expandComments"
+      >
+        查看全部 {{post.commentCount}} 条评论
+      </button>
+      <view wx:for="{{post.comments}}" wx:key="id" wx:for-item="comment" class="comment-row">
+        <view
+          class="comment-copy"
+          data-id="{{post.id}}"
+          data-reply="{{comment.id}}"
+          bindtap="openComment"
+        >
+          <text class="comment-name">
+            {{comment.name}}{{comment.replyName?' 回复 '+comment.replyName:''}}：
+          </text>
+          <text class="comment-body">{{comment.text}}</text>
+          <view class="muted footnote">{{comment.time}} · 回复</view>
+        </view>
+        <button
+          wx:if="{{comment.canDelete}}"
+          class="text-button"
+          data-id="{{post.id}}"
+          data-comment="{{comment.id}}"
+          bindtap="removeComment"
+          disabled="{{busy}}"
+        >
+          删除
+        </button>
+      </view>
+    </view>
+    <view wx:if="{{commentDraft && commentDraft.postId===post.id}}">
+      <textarea
+        class="field comment-input"
+        focus="{{true}}"
+        maxlength="200"
+        cursor-spacing="90"
+        value="{{commentDraft.text}}"
+        placeholder="{{commentDraft.name?'回复 '+commentDraft.name:'给家人留句话…'}}"
+        bindinput="inputComment"
+        disabled="{{busy}}"
+      />
+      <view class="section-row">
+        <button class="text-button" bindtap="closeComment">取消</button>
+        <button class="small-primary" bindtap="sendComment" disabled="{{busy||!commentDraft.text}}">
+          发送
+        </button>
+      </view>
     </view>
   </view>
   <view wx:if="{{wallLoading}}" class="muted">正在翻开宝宝的小日常…</view>

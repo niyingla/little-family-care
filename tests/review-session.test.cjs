@@ -163,7 +163,31 @@ function familyPage(f) {
   };
 }
 
-test('首次打开遇到传输中断时使用新微信登录凭证恢复，重复进入共用同一次连接', async () => {
+test('普通与邀请入口先体验，连接后才初始化云、微信登录并校验成员', async () => {
+  for (const query of [{}, { invite: 'b'.repeat(32) }]) {
+    const f = fixture(),
+      page = familyPage(f);
+    let inits = 0;
+    f.platform.cloud.init = () => {
+      inits++;
+    };
+    await page.onLoad(query);
+    assert.equal(page.data.ready, true);
+    assert.equal(page.data.demo, true);
+    assert.equal((await f.api.call('snapshot')).home.babies.length, 2);
+    assert.equal(f.wechatLogins(), 0);
+    assert.equal(f.calls.length, 0);
+    assert.equal(inits, 0);
+    await page.leaveDemo();
+    assert.equal(page.data.demo, false);
+    assert.equal(f.wechatLogins(), 1);
+    assert.equal(inits, 1);
+    assert.equal(page.data.token, query.invite || '');
+    assert.equal(page.data.gate, false);
+  }
+});
+
+test('主动连接遇到传输中断时使用新微信登录凭证恢复，重复进入共用同一次连接', async () => {
   const f = fixture();
   const page = familyPage(f);
   let firstRequestFail;
@@ -173,7 +197,8 @@ test('首次打开遇到传输中断时使用新微信登录凭证恢复，重�
       return new Promise((_, reject) => (firstRequestFail = reject));
   };
 
-  const opening = page.onLoad({});
+  await page.onLoad({});
+  const opening = page.leaveDemo();
   await Promise.resolve();
   const duplicate = page.boot();
   firstRequestFail(new Error('cloud transport interrupted'));
@@ -192,13 +217,14 @@ test('首次打开遇到传输中断时使用新微信登录凭证恢复，重�
   assert.equal(page.data.error, '');
 });
 
-test('首次打开连续中断后仍提供真实服务重连，业务拒绝不自动重试', async () => {
+test('主动连接连续中断后仍提供真实服务重连，业务拒绝不自动重试', async () => {
   const f = fixture();
   const page = familyPage(f);
   f.state.handler = ({ path }) => {
     if (path === '/api/call') return Promise.reject(new Error('cloud transport interrupted'));
   };
   await page.onLoad({});
+  await page.leaveDemo();
   assert.equal(f.calls.filter(({ data }) => data.action === 'bootstrap').length, 2);
   assert.equal(page.data.cloudConfigured, true);
   assert.equal(page.data.gate, true);

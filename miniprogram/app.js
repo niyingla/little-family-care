@@ -1,8 +1,2 @@
-const config = require('./config');
-App({
-  onLaunch() {
-    // 未绑定环境时绝不自动创建、购买或连接其他云资源。
-    if (config.cloudRunEnvId && wx.cloud) wx.cloud.init();
-    else if (!config.apiBaseUrl && config.envId && wx.cloud) wx.cloud.init({ env: config.envId });
-  },
-});
+// 首次浏览不访问云服务。主动连接时再由请求层初始化所需环境。
+App({});

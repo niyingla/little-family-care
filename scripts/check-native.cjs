@@ -2,7 +2,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const root = path.resolve(__dirname, '..', 'miniprogram');
+// 可直接检查提交给微信的家庭协作包，避免只验证开发目录。
+const root = path.resolve(
+  __dirname,
+  '..',
+  process.argv.includes('--family') ? 'dist/family' : '.',
+  'miniprogram'
+);
 const install = process.env.WECHAT_DEVTOOLS_PATH;
 if (!install) throw new Error('请先设置WECHAT_DEVTOOLS_PATH为已安装的微信开发者工具目录');
 const compiler = path.join(install, 'resources', 'app.asar.unpacked', 'node_modules', 'wcc-exec');

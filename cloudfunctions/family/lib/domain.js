@@ -201,9 +201,13 @@ function rowsForDate(home, day, date) {
       const assignee = home.members.find((m) => m.id === version.assigneeId && m.active);
       const recipient = home.members.find((m) => m.id === version.notifyMemberId && m.active);
       const record = records[task.id] || {};
+      // 离家的成员不能继续占用当天的任务。
+      const claim = day && day.claims && day.claims[task.id];
+      const claimant = claim && home.members.find((m) => m.active && m.id === claim.memberId);
       // 已完成者的称呼取自执行当时的快照，改名或移除成员不能篡改历史归属。
       // revision交给客户端随操作带回，以拒绝过期页面覆盖刚发生的完成动作。
       const common = {
+        ...(claimant && !record.done ? { claimedBy: claimant.id, claimName: claimant.name } : {}),
         // 周期与展示归属来自对应历史版本，置顶仅取家庭当前共享偏好。
         ...version,
         id: task.id,
@@ -393,7 +397,7 @@ function saveTask(home, data, today, makeId) {
  * @param {object} home 当前家庭配置。
  * @param {object} day 当前日期的执行记录副本。
  * @param {object} member 已通过成员校验的操作者。
- * @param {string} action complete或nudge，不接受任意事件类型。
+ * @param {string} action complete、setClaim 或 nudge，其他动作不进入此流程。
  * @param {object} data 任务ID、当天日期与完成时的预期记录版本。
  * @param {string} now 服务端当前ISO时间，用于审计与冷却。
  * @param {Function} makeId 执行流水与催办事件的随机ID生成器。
@@ -408,12 +412,33 @@ function modifyDay(home, day, member, action, data, now, makeId) {
   // 客户端即使伪造任务ID，也不能给非当天应做的事项制造执行记录。
   ensure(row, '这一天没有此项任务');
   const current = day.records[row.id] || { revision: 0, done: false };
+  if (action === 'setClaim') {
+    // 与完成共享版本，同时认领时只有首个事务能提交。
+    ensure(!row.done && typeof data.claimed === 'boolean', '只能认领未完成的事项');
+    ensure(data.expectedRevision === current.revision, '记录已更新，请刷新后再操作');
+    day.claims = day.claims || {};
+    if (data.claimed) {
+      ensure(!row.claimedBy, '已有家人认领，请刷新查看');
+      day.claims[row.id] = { memberId: member.id, at: now };
+    } else {
+      // 管理员可为暂时无法操作的家人释放认领。
+      ensure(
+        row.claimedBy && (row.claimedBy === member.id || member.id === home.ownerId),
+        '只能由认领人或管理员取消'
+      );
+      delete day.claims[row.id];
+    }
+    day.records[row.id] = { ...current, revision: current.revision + 1 };
+    return { message: data.claimed ? '已认领，家人能看到你在做了' : '已取消认领' };
+  }
   if (action === 'complete') {
     // 防止多个家人同时操作时，旧页面把他人刚完成的状态覆盖掉。
     ensure(data.expectedRevision === current.revision, '记录已更新，请刷新后再操作');
     ensure(typeof data.done === 'boolean', '完成状态不正确');
     // 重复提交相同状态不产生新的执行流水和关注通知。
     ensure(!!current.done !== data.done, '完成状态已更新，请刷新后再操作');
+    // 完成后释放，撤销不自动恢复原认领人。
+    if (day.claims) delete day.claims[row.id];
     // 撤销保留独立流水，但清空当前完成标记，避免页面同时展示两种状态。
     day.records[row.id] = {
       revision: current.revision + 1,
@@ -554,7 +579,7 @@ function transition(originalHome, originalDay, actorId, action, data, now, makeI
     task.versions = task.versions.filter((v) => v.effectiveDate !== effectiveDate);
     task.versions.push({ ...current, effectiveDate, archived: true });
     result = { message: '明天起停止此任务，历史记录保留' };
-  } else if (action === 'complete' || action === 'nudge') {
+  } else if (['complete', 'nudge', 'setClaim'].includes(action)) {
     // 完成与催办共享当天成员快照，历史限制和并发校验统一下沉处理。
     result = modifyDay(home, day, member, action, data, now, makeId);
   } else if (action === 'profile') {

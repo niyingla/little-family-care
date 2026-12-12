@@ -1,6 +1,25 @@
 // 前后端共用无内容埋点白名单，禁止记录输入文字、邀请码、头像或微信凭据。
-const VIEWS = ['gate', 'today', 'history', 'tasks', 'family', 'photos'];
+const VIEWS = ['gate', 'today', 'history', 'tasks', 'family', 'photos', 'growth', 'memories'];
 const CLICKS = [
+  'toggleClaim',
+  'toggleCalendar',
+  'pickCalendarDay',
+  'moveMonth',
+  'addCalendarTask',
+  // @media-begin
+  'openComment',
+  'sendComment',
+  'removeComment',
+  'expandComments',
+  // @media-end
+  'openJournal',
+  'toggleGrowthForm',
+  'saveGrowth',
+  'removeGrowth',
+  // @media-begin
+  'previewMemory',
+  // @media-end
+  'loadEarlier',
   'startDemo',
   'leaveDemo',
   'switchTab',
@@ -21,6 +40,7 @@ const CLICKS = [
   'saveBaby',
   'makeInvite',
   'openInvite',
+  // @media-begin
   'navigateTab',
   'openPhotoWall',
   'openWallComposer',
@@ -32,8 +52,11 @@ const CLICKS = [
   'previewWallPost',
   'deleteWallPost',
   'toggleWallLike',
+  // @media-end
   'toggleFollowing',
+  // @media-begin
   'previewCompletionPhoto',
+  // @media-end
   'openBirthday',
   'saveBirthday',
   'clearBirthday',

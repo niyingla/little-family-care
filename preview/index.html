@@ -20,7 +20,8 @@
         box-sizing: border-box;
       }
       button,
-      input {
+      input,
+      textarea {
         font: inherit;
       }
       button {
@@ -64,14 +65,17 @@
         z-index: 9999;
         max-width: 330px;
       }
+      picker {
+        display: block;
+        position: relative;
+      }
       .picker-input {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
         width: 100%;
-        background: #f6f2e9;
-        border: 1px solid #ece4d7;
-        border-radius: 10px;
-        padding: 12px;
-        color: #51463e;
-        font: inherit;
+        height: 100%;
+        cursor: pointer;
       }
       .preview-note {
         font: 12px sans-serif;

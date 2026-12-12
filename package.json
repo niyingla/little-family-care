@@ -8,6 +8,7 @@
     "test": "node --test --test-concurrency=4 tests/*.test.cjs",
     "check": "node scripts/check.cjs",
     "check:native": "node scripts/check-native.cjs",
+    "build:family": "node scripts/build-family.cjs",
     "preview": "node scripts/preview.cjs",
     "format": "prettier --write \"selfhost/**/*.cjs\" \"miniprogram/**/*.{js,json,wxml,wxss}\" \"server/*.cjs\" \"cloudfunctions/**/*.{js,json,cjs}\" \"scripts/*.cjs\" \"tests/*.cjs\" \"preview/*.{html,js}\" \"*.{json,html}\"",
     "format:check": "prettier --check \"selfhost/**/*.cjs\" \"miniprogram/**/*.{js,json,wxml,wxss}\" \"server/*.cjs\" \"scripts/*.cjs\" \"tests/*.cjs\" \"preview/*.{html,js}\" \"*.{json,html}\"",

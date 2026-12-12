@@ -143,6 +143,93 @@ test('回滚先同步切换后的新数据与审核隔离数据，不能退回�
   assert.equal(f.db.prepare('SELECT layout FROM care_storage_state').get().layout, 'legacy');
 });
 
+test('增量建表后认领和评论可往返，新旧照片按北京日期合并且审核与家庭隔离', async (t) => {
+  const f = await fixture(t);
+  f.db.exec("UPDATE care_storage_state SET layout='active'");
+  const repo = await createRelationalRepository({
+    ...f.connection,
+    getConnection: async () => f.connection,
+    end: async () => {},
+  });
+  const hash = (x) => crypto.createHash('sha256').update(x).digest('hex');
+  const options = {
+    hash,
+    now: () => '2026-12-12T07:44:00.000Z',
+    randomId: () => crypto.randomBytes(16).toString('hex'),
+    ownerOpenId: 'owner',
+  };
+  const ownerId = hash('owner').slice(0, 32),
+    babyId = 'one';
+  const home = {
+    id: 'home',
+    ownerId,
+    members: [{ id: ownerId, name: '家人', active: true }],
+    babies: [{ id: babyId, name: '大宝', birthDate: '2024-12-12' }],
+    tasks: [],
+  };
+  await repo.put('care_home', 'home', home);
+  const legacy = {
+    id: 'old',
+    ownerId,
+    babyId,
+    authorName: '家人',
+    createdAt: '2025-12-11T16:00:00.000Z',
+    text: '第一步',
+    photoIds: ['photo:old'],
+  };
+  await repo.put('care_photo_posts', 'old', legacy);
+  f.db.exec(
+    'DROP TABLE care_growth_records; DROP TABLE care_post_comments; DROP TABLE care_task_claims'
+  );
+  await migration.prepareSchema(f.connection);
+  assert.deepEqual(await repo.get('care_photo_posts', 'old'), legacy);
+  const comments = [
+    {
+      id: 'a',
+      authorId: ownerId,
+      authorName: '家人',
+      text: '加油',
+      replyTo: '',
+      replyName: '',
+      createdAt: options.now(),
+    },
+  ];
+  await repo.put('care_photo_posts', 'old', { ...legacy, comments });
+  assert.deepEqual((await repo.get('care_photo_posts', 'old')).comments, comments);
+  const claims = { task: { memberId: ownerId, at: options.now() } };
+  await repo.put('care_days', '2026-12-12', { claims });
+  assert.deepEqual((await repo.get('care_days', '2026-12-12')).claims, claims);
+  const service = createService(repo, options);
+  await service.call('owner', 'addGrowth', {
+    babyId,
+    date: '2025-12-12',
+    height: '79.5',
+    weight: '9.055',
+  });
+  await repo.put('care_photo_posts', 'gone', { ...legacy, id: 'gone', deletedAt: options.now() });
+  await repo.put('care_photo_posts', 'late', {
+    ...legacy,
+    id: 'late',
+    createdAt: '2025-12-12T16:00:00.000Z',
+  });
+  const review = require('../selfhost/review.cjs').createReviewRepository(repo);
+  await review.put('care_home', 'home', home);
+  const sandbox = createService(review, options);
+  assert.deepEqual(
+    (await sandbox.call('owner', 'familyJournal', { mode: 'memories' })).entries,
+    []
+  );
+  await sandbox.call('owner', 'addGrowth', { babyId, date: '2025-12-12', note: '隔离记录' });
+  const page = await service.call('owner', 'familyJournal', { mode: 'memories' });
+  assert.equal(page.entries.length, 2);
+  assert.equal(page.entries.find((e) => e.kind === 'photo').age, '1岁');
+  assert.equal(page.entries.find((e) => e.kind === 'growth').weight, 9.055);
+  assert.equal(
+    (await sandbox.call('owner', 'familyJournal', { mode: 'growth', babyId })).entries.length,
+    1
+  );
+});
+
 test('真实领域服务经分表仓库完成建宝宝、任务、打勾和撤销，失败不丢失子表历史', async (t) => {
   const f = await fixture(t);
   f.db.exec("UPDATE care_storage_state SET layout='active'");

@@ -4,7 +4,7 @@
       <view class="section-title">
         {{scope === 'family' ? '家里的事，一起安排' : '把宝宝的小事安排好'}}
       </view>
-      <view class="muted">设一次周期，每天自动排进清单。</view>
+      <view class="muted">可指定某一天，也可按周期重复。</view>
     </view>
     <button class="small-primary" bindtap="openTask">＋ 新建</button>
   </view>
@@ -21,7 +21,7 @@
       <text wx:if="{{item.assigneeName}}">· {{item.assigneeName}}负责</text>
     </view>
     <view class="muted">
-      从 {{item.startDate}} 开始
+      {{item.frequency==='once' ? item.startDate+' 当天' : '从 '+item.startDate+' 开始'}}
       <text wx:if="{{item.scheduled}}">· 新设置明天生效</text>
     </view>
     <view class="plan-actions">
@@ -31,14 +31,14 @@
         bindtap="toggleFollowing"
         disabled="{{busy}}"
       >
-        {{item.following ? '已关注 · 取消' : '♡ 关注完成'}} · {{item.followerCount}}人
+        {{item.following ? '♥ 已关注' : '♡ 关注'}}{{item.followerCount?' '+item.followerCount:''}}
       </button>
       <button class="text-button" data-id="{{item.id}}" bindtap="togglePin" disabled="{{busy}}">
-        {{item.pinned ? '取消置顶' : '置顶事项'}}
+        {{item.pinned ? '取消置顶' : '置顶'}}
       </button>
-      <button class="text-button" data-id="{{item.id}}" bindtap="openTask">编辑任务</button>
+      <button class="text-button" data-id="{{item.id}}" bindtap="openTask">编辑</button>
       <button class="text-button muted" disabled="{{busy}}" data-id="{{item.id}}" bindtap="archive">
-        停止重复
+        {{item.frequency==='once'?'停用':'停止重复'}}
       </button>
     </view>
   </view>

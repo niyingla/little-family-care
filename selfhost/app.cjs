@@ -121,6 +121,9 @@ function createHttpApplication({ repo, config, wechat = createWechat(config), au
   });
   // HTTP仅开放显式照片墙动作，完成事务接入及内部链表方法不属于外部调用面。
   const wallActions = new Set([
+    'addPhotoComment',
+    'deletePhotoComment',
+    'listPhotoComments',
     'photoWallContext',
     'uploadWallPhoto',
     'publishPhotoPost',

@@ -160,6 +160,8 @@ module.exports = {
     // 失效的宝宝不能沿用旧草稿；有效草稿在切换标签时保留，避免丢失输入。
     this.setData({
       view: 'photos',
+      calendarOpen: false,
+      commentDraft: null,
       timelinePending: false,
       wallBabyOptions: options,
       wallComposerBabies: targets,
@@ -366,42 +368,51 @@ module.exports = {
    * @returns {Promise<void>} 观察器就绪即返回，不等待整页照片下载。
    */
   async observeWallPosts(posts, generation) {
+    // 列表请求可能在进入聊天后完成，前台恢复时再观察可见照片。
+    if (this._wallHidden || generation !== this._wallGeneration) return;
     // 不支持原生观察器的环境仍使用同一有界下载器，不改变鉴权路径。
     if (typeof wx === 'undefined' || !wx.createIntersectionObserver)
       return this.loadWallCovers(posts, generation);
     wx.nextTick(() => {
       // 标签切换或隐藏后到达的渲染回调不能恢复旧页面的网络请求。
-      if (generation !== this._wallGeneration || this.data.view !== 'photos' || this.data.gate)
+      if (
+        this._wallHidden ||
+        generation !== this._wallGeneration ||
+        this.data.view !== 'photos' ||
+        this.data.gate
+      )
         return;
       if (this._wallObserver) this._wallObserver.disconnect();
       this._wallVisiblePosts = new Set();
       // 一个观察器覆盖本页全部动态，分页后重新绑定，不为每张图创建监听器。
-      this._wallObserver = wx.createIntersectionObserver(this, { observeAll: true });
-      this._wallObserver
-        .relativeToViewport({ top: 160, bottom: 160 })
-        .observe('.wall-post', (entry) => {
-          // 每次回调都验证页面代次，不能依赖disconnect阻止已经排队的旧回调。
-          if (generation !== this._wallGeneration || this.data.view !== 'photos' || this.data.gate)
-            return;
-          const id = entry.dataset.id;
-          if (entry.intersectionRatio > 0) {
-            if (this._wallVisiblePosts.has(id)) return;
-            const post = this.data.wallPosts.find((item) => item.id === id);
-            if (!post) return;
-            this._wallVisiblePosts.add(id);
-            void this.loadWallCovers([post], generation);
-          } else {
-            // 离屏路径可能被20项缓存淘汰；再次进入重新取图，避免挂着失效路径。
-            this._wallVisiblePosts.delete(id);
-            this.setData({
-              wallPosts: this.data.wallPosts.map((post) =>
-                post.id === id
-                  ? { ...post, cover: '', localImages: post.photos.map(() => '') }
-                  : post
-              ),
-            });
-          }
-        });
+      const observer = wx.createIntersectionObserver(this, { observeAll: true });
+      this._wallObserver = observer;
+      observer.relativeToViewport({ top: 160, bottom: 160 }).observe('.wall-post', (entry) => {
+        // 每次回调都验证页面代次，不能依赖disconnect阻止已经排队的旧回调。
+        if (
+          observer !== this._wallObserver ||
+          generation !== this._wallGeneration ||
+          this.data.view !== 'photos' ||
+          this.data.gate
+        )
+          return;
+        const id = entry.dataset.id;
+        if (entry.intersectionRatio > 0) {
+          if (this._wallVisiblePosts.has(id)) return;
+          const post = this.data.wallPosts.find((item) => item.id === id);
+          if (!post) return;
+          this._wallVisiblePosts.add(id);
+          void this.loadWallCovers([post], generation);
+        } else {
+          // 离屏路径可能被20项缓存淘汰；再次进入重新取图，避免挂着失效路径。
+          this._wallVisiblePosts.delete(id);
+          this.setData({
+            wallPosts: this.data.wallPosts.map((post) =>
+              post.id === id ? { ...post, cover: '', localImages: post.photos.map(() => '') } : post
+            ),
+          });
+        }
+      });
     });
   },
   /**
@@ -414,17 +425,27 @@ module.exports = {
     // 缓存命中不代表可以展示，当前权限或视图变化也必须让旧任务失效。
     return (
       task.generation === this._wallGeneration &&
+      !this._wallHidden &&
       this.data.view === 'photos' &&
       !this.data.gate &&
       (!this._wallVisiblePosts || this._wallVisiblePosts.has(task.id))
     );
   },
   /**
-   * 页面隐藏、切换或新筛选时撤销尚未启动的图片任务。
+   * 切换页面、身份或筛选时，作废此前的整批动态请求。
    * @returns {void} 在途请求允许结束，但不能再覆盖当前筛选数据。
    */
   cancelWallCovers() {
     this._wallGeneration = (this._wallGeneration || 0) + 1;
+    // 新列表有自己的读取状态，不能继承旧请求的加载锁。
+    this.pauseWallImages();
+    this.setData({ wallLoading: false });
+  },
+  /**
+   * 暂停媒体下载，不取消同一家庭同一动态上已经发出的写入。
+   * @returns {void} 释放预览锁与队列，恢复时按可见区域重新取图。
+   */
+  pauseWallImages() {
     // 隐藏、切筛选和身份变更时一起停止视口监听，不能在旧视图继续启动下载。
     if (this._wallObserver) this._wallObserver.disconnect();
     this._wallObserver = null;
@@ -434,7 +455,6 @@ module.exports = {
     // 清掉队列同时结束等待者，不能让旧loadPhotoWall永久挂起。
     for (const task of this._wallCoverQueue || []) task.resolve();
     this._wallCoverQueue = [];
-    this.setData({ wallLoading: false });
   },
   /**
    * 根据当前封面加载结果记录原始宽高比，避免固定高度裁剪竖图。
@@ -578,7 +598,16 @@ module.exports = {
       baby = this.data.wallBabyOptions[index];
     // 使用当前授权选项取ID，不能把选择器文本当作任意宝宝参数。
     if (!Number.isInteger(index) || !baby) return;
-    this.setData({ wallBabyId: baby.id, wallBabyIndex: index });
+    // 新筛选立即撤掉旧内容，网络失败时也不会把大宝的照片误放到二宝名下。
+    if (baby.id !== this.data.wallBabyId)
+      this.setData({
+        wallBabyId: baby.id,
+        wallBabyIndex: index,
+        wallPosts: [],
+        wallCursor: '',
+        commentDraft: null,
+        sharedPhotoId: '',
+      });
     // 旧范围游标不可继续沿用，否则会漏掉新宝宝筛选下较新的照片。
     await this.loadPhotoWall(true);
   },

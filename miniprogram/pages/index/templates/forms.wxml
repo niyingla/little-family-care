@@ -190,7 +190,7 @@
             清空出生日期
           </button>
           <view class="notice">
-            出生日期用于显示照片当天的月龄，仅家人可见。头像支持10MB以内JPG或PNG图片。
+            出生日期用于计算宝宝月龄，仅家人可见。头像支持10MB以内JPG或PNG图片。
           </view>
           <button class="primary" bindtap="saveBaby" disabled="{{busy}}" loading="{{busy}}">
             保存宝宝资料

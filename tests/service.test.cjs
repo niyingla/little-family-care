@@ -81,6 +81,135 @@ async function addFamilyMember(f, identity, name = identity) {
   return hash(identity).slice(0, 32);
 }
 
+test('认领当天独占、允许释放、完成后清空，保留周期负责人和通知人', async () => {
+  const f = fixture(),
+    home = await setup(f);
+  const dad = await addFamilyMember(f, 'dad', '爸爸');
+  await addFamilyMember(f, 'aunt', '阿姨');
+  const input = {
+    date: '2026-10-28',
+    taskId: home.tasks[0].id,
+    expectedRevision: 0,
+    claimed: true,
+  };
+  const claims = await Promise.allSettled(
+    ['dad', 'aunt'].map((id) => f.service.call(id, 'setClaim', input))
+  );
+  assert.deepEqual(
+    claims.map((r) => r.status),
+    ['fulfilled', 'rejected']
+  );
+  let snapshot = await f.service.call('owner', 'snapshot');
+  assert.equal(snapshot.day.claims[input.taskId].memberId, dad);
+  assert.deepEqual(snapshot.home.tasks, home.tasks);
+  await assert.rejects(
+    f.service.call('aunt', 'setClaim', { ...input, claimed: false, expectedRevision: 1 }),
+    /取消/
+  );
+  await assert.rejects(f.service.call('owner', 'complete', { ...input, done: true }), /更新/);
+  await f.service.call('owner', 'setClaim', { ...input, claimed: false, expectedRevision: 1 });
+  await f.service.call('dad', 'setClaim', { ...input, expectedRevision: 2 });
+  await f.service.call('aunt', 'complete', { ...input, expectedRevision: 3, done: true });
+  snapshot = await f.service.call('owner', 'snapshot');
+  assert.deepEqual(snapshot.day.claims, {});
+  assert.equal(snapshot.day.events.length, 1);
+  await assert.rejects(
+    f.service.call('dad', 'setClaim', { ...input, expectedRevision: 4 }),
+    /未完成/
+  );
+  f.setTime('2026-10-28T16:01:00Z');
+  await assert.rejects(f.service.call('dad', 'setClaim', input), /当天/);
+  await f.service.call('dad', 'setClaim', { ...input, date: '2026-10-29' });
+});
+
+test('日历显示有效家人的农历、公历及宝宝生日，闰日处理与提醒一致', async () => {
+  const f = fixture(),
+    home = await setup(f);
+  const id = await addFamilyMember(f, 'dad', '爸爸');
+  await f.service.call('owner', 'saveBirthday', {
+    memberId: home.ownerId,
+    month: 1,
+    day: 1,
+    calendar: 'lunar',
+    leap: false,
+  });
+  await f.service.call('dad', 'saveBirthday', {
+    memberId: id,
+    month: 2,
+    day: 29,
+    calendar: 'solar',
+    leap: false,
+  });
+  await f.service.call('owner', 'saveBaby', {
+    babyId: home.babies[0].id,
+    name: '大宝',
+    birthDate: '2024-02-29',
+  });
+  const feb = () => f.service.call('owner', 'calendarBirthdays', { month: '2026-02' });
+  assert.deepEqual(
+    (await feb()).events.map((e) => e.date),
+    ['2026-02-17', '2026-02-28', '2026-02-28']
+  );
+  await f.service.call('owner', 'removeMember', { memberId: id });
+  assert.equal((await feb()).events.length, 2);
+  await assert.rejects(f.service.call('dad', 'calendarBirthdays', { month: '2026-02' }), /无权/);
+  await assert.rejects(f.service.call('owner', 'calendarBirthdays', { month: '2026-13' }), /月份/);
+});
+
+test('成长记录按宝宝隔离，支持只写里程碑、独立测量、跨年查询和删除权限', async () => {
+  const f = fixture(),
+    home = await setup(f),
+    babyId = home.babies[0].id;
+  await addFamilyMember(f, 'dad', '爸爸');
+  await addFamilyMember(f, 'aunt', '阿姨');
+  await f.service.call('owner', 'saveBaby', { babyId, name: '大宝', birthDate: '2024-01-03' });
+  await f.service.call('owner', 'saveBaby', { name: '二宝' });
+  const second = (await f.service.call('owner', 'snapshot')).home.babies[1].id;
+  const add = (data) => f.service.call('dad', 'addGrowth', { babyId, date: '2025-10-28', ...data });
+  const load = (mode = 'growth', cursor = '') =>
+    f.service.call('dad', 'familyJournal', { mode, babyId, cursor });
+  for (const bad of [
+    { height: '0' },
+    { weight: '-1' },
+    { height: '89.53' },
+    { note: ' ' },
+    { date: '2023-12-31', note: '太早' },
+    { date: '2026-10-29', note: '未来' },
+    { babyId: 'other', weight: 5 },
+  ]) {
+    await assert.rejects(add(bad));
+  }
+  const entry = await add({ height: '82.5', weight: '10.125', note: '第一次独立走路' });
+  await add({ babyId: second, note: '另一位宝宝' });
+  await add({ date: '2026-10-28', weight: '11.2' });
+  await add({ date: '2026-10-27', note: '会跑了' });
+  const records = await load();
+  assert.equal(records.entries.length, 3);
+  // 待发布家庭工具只展示数值，不能借删除测量损失既有图文。
+  const numeric = await load('measurements');
+  assert.equal(numeric.entries.length, 2);
+  assert.ok(numeric.entries.every((item) => !Object.hasOwn(item, 'text')));
+  assert.equal(numeric.entries.find((item) => item.id === entry.id).canDelete, false);
+  assert.deepEqual(numeric.trends, records.trends);
+  assert.equal(records.trends.height[0].value, 82.5);
+  assert.deepEqual(
+    records.trends.weight.map((s) => s.value),
+    [11.2, 10.125]
+  );
+  assert.deepEqual(
+    (await load('memories')).entries.map((e) => e.id),
+    [entry.id]
+  );
+  await assert.rejects(f.service.call('aunt', 'deleteGrowth', entry), /管理员/);
+  await f.service.call('owner', 'deleteGrowth', entry);
+  assert.equal((await load('memories')).entries.length, 0);
+  await assert.rejects(f.service.call('outsider', 'familyJournal', { mode: 'memories' }), /无权/);
+  for (let i = 0; i < 14; i++) await add({ note: '补记' + i });
+  const first = await load(),
+    next = await load('growth', first.nextCursor);
+  assert.equal(new Set([...first.entries, ...next.entries].map((e) => e.id)).size, 16);
+});
+
 test('创建当天也能向前浏览空白历史，创建前不泄露旧日记录且未来仍拒绝', async () => {
   const f = fixture();
   await setup(f);

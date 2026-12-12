@@ -31,7 +31,7 @@ const templates = {};
 function parseWxml(text) {
   // DOMParser的HTML模式不能理解WXML自闭合标签；先转换为非空的自定义标签。
   const tags =
-    /<(\/?)(view|text|block|scroll-view|image|input|button|picker|template|import)(?=[\s/>])/g;
+    /<(\/?)(view|text|textarea|block|scroll-view|image|input|button|picker|template|import)(?=[\s/>])/g;
   text = text.replace(tags, '<$1care-$2').replace(/<(care-[\w-]+)([^>]*?)\s*\/>/g, '<$1$2></$1>');
   return new DOMParser().parseFromString(text, 'text/html').body;
 }
@@ -40,7 +40,8 @@ for (const [path, source] of Object.entries(definitions.templates)) {
   root.querySelectorAll('care-template[name]').forEach((node) => {
     templates[node.getAttribute('name')] = node;
   });
-  if (path.endsWith('/index.wxml')) templates.root = root;
+  // 主页与成长页文件同名，不能依赖目录遍历顺序选择入口。
+  if (path === 'miniprogram/pages/index/index.wxml') templates.root = root;
 }
 const expr = (code, scope) => {
   try {
@@ -65,6 +66,7 @@ const toast = (message) => {
   setTimeout(() => el.remove(), 3200);
 };
 window.wx = {
+  nextTick: (callback) => queueMicrotask(callback),
   getStorageSync: (key) => {
     try {
       return JSON.parse(localStorage.getItem(key));
@@ -165,7 +167,12 @@ function children(parent, scope) {
     const loop = node.getAttribute('wx:for');
     if (loop !== null) {
       const values = value(loop, scope) || [];
-      values.forEach((item, index) => fragment.append(element(node, { ...scope, item, index })));
+      // 评论内层循环保留外层动态的别名和下标。
+      const key = node.getAttribute('wx:for-item') || 'item';
+      const pos = node.getAttribute('wx:for-index') || 'index';
+      values.forEach((item, index) =>
+        fragment.append(element(node, { ...scope, [key]: item, [pos]: index }))
+      );
     } else fragment.append(element(node, scope));
   }
   return fragment;
@@ -182,8 +189,9 @@ function element(node, scope) {
     const mode = node.getAttribute('mode'),
       select = document.createElement(mode === 'date' || mode === 'time' ? 'input' : 'select');
     select.className = 'picker-input';
+    select.disabled = !!value(node.getAttribute('disabled'), scope);
     if (mode === 'date' || mode === 'time') {
-      select.type = mode;
+      select.type = node.getAttribute('fields') === 'month' ? 'month' : mode;
       // 浏览器时间输入直接展示业务值，避免把原生选择器的初始候选时间误显示为已设置。
       const field = node.getAttribute('data-field');
       select.value = (field ? expr(field, scope) : value(node.getAttribute('value'), scope)) || '';
@@ -194,19 +202,25 @@ function element(node, scope) {
       range.forEach((item, index) => {
         const option = document.createElement('option');
         option.value = index;
-        option.textContent = item[node.getAttribute('range-key')];
+        option.textContent = node.hasAttribute('range-key')
+          ? item[node.getAttribute('range-key')]
+          : item;
         select.append(option);
       });
       select.value = value(node.getAttribute('value'), scope) || 0;
     }
     bind(node, select, scope, 'change', 'bindchange');
-    return select;
+    // 保留实际日期条与表单布局，只让浏览器控件接收选取动作。
+    const picker = document.createElement('picker');
+    picker.className = value(node.getAttribute('class'), scope);
+    picker.append(children(node, scope), select);
+    return picker;
   }
   const el = document.createElement(
     tag === 'image'
       ? 'img'
-      : tag === 'input'
-        ? 'input'
+      : tag === 'input' || tag === 'textarea'
+        ? tag
         : tag === 'button'
           ? 'button'
           : tag === 'text'
@@ -225,9 +239,11 @@ function element(node, scope) {
     if (attr.name === 'disabled') el.disabled = !!val;
     else if (attr.name === 'value') el.value = val || '';
     else if (attr.name === 'type' && val === 'number') el.type = 'number';
+    else if (attr.name === 'style') el.setAttribute('style', scaleRpx(String(val ?? '')));
     else el.setAttribute(attr.name, val ?? '');
   }
   if (tag !== 'image' && tag !== 'input') el.append(children(node, scope));
+  if (tag === 'image' && node.getAttribute('mode') === 'aspectFit') el.style.objectFit = 'contain';
   bind(node, el, scope, 'click', 'bindtap');
   bind(node, el, scope, 'click', 'catchtap', true);
   bind(node, el, scope, 'input', 'bindinput');
@@ -268,14 +284,19 @@ function render() {
     }
   }
 }
-const style = definitions.style
-  .replace(/([\d.]+)rpx/g, (_, n) => `${(Number(n) * Math.min(innerWidth, 430)) / 750}px`)
-  .replace(/(^|\n)page\s*\{/g, '$1#app{');
+// 内联照片尺寸与全局样式统一换算，避免手机宽度下误判留白。
+const scaleRpx = (source) =>
+  source.replace(/([\d.]+)rpx/g, (_, n) => `${(Number(n) * Math.min(innerWidth, 430)) / 750}px`);
+// 选择器跟随上面的 WXML 标签映射，避免预览缺少日历和时间轴的局部样式。
+const style = scaleRpx(definitions.style)
+  .replace(/(^|\n)page\s*\{/g, '$1#app{')
+  .replace(
+    /(?<![-.\w])(view|text|image)(?=\s*[,\{])/g,
+    (_, tag) => ({ view: 'div', text: 'span', image: 'img' })[tag]
+  );
 document.getElementById('native-style').textContent = style;
 load('miniprogram/pages/index/index.js');
-Promise.resolve(page.onLoad({}))
-  .then(() => page.startDemo())
-  .then(() => {
-    page.onShow();
-    window.previewReady = true;
-  });
+Promise.resolve(page.onLoad({})).then(() => {
+  page.onShow();
+  window.previewReady = true;
+});

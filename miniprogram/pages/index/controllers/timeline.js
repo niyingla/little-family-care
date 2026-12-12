@@ -16,6 +16,14 @@ const STATUS = {
 };
 module.exports = {
   /**
+   * 家庭工作区默认导航。扩展照片模块仅在包含该模块的工程中扩展此入口。
+   * @param {object} event 当前栏目按钮。
+   * @returns {Promise<boolean>} 只转到清单、历史、任务或家人。
+   */
+  navigateTab(event) {
+    return this.switchTab(event);
+  },
+  /**
    * 将同一授权日期快照组装为事项、统计、执行流水和通知展示。
    * @returns {void} 无快照时不渲染；筛选仅影响展示，不修改家庭业务数据。
    */
@@ -48,6 +56,8 @@ module.exports = {
       initial: r.subjectName.slice(0, 1),
       time: timeLabel(r.completedAt),
       mine: r.assigneeId === actorId,
+      canRelease: r.claimedBy === actorId || home.ownerId === actorId,
+      claimedByMe: r.claimedBy === actorId,
       // 关注是当前操作者的偏好，不能根据负责人与关注人数推断本人关注。
       following: r.followers.includes(actorId),
       followerCount: r.followers.length,
@@ -86,6 +96,8 @@ module.exports = {
         (t) =>
           // 停用版本不出现在可编辑清单；历史仍由日期快照独立重建。
           !t.archived &&
+          // 到期的一次性安排留在历史和日历，不挤占当前计划列表。
+          (t.frequency !== 'once' || t.startDate >= this.data.today) &&
           // 停用过滤后仍按事项范围隔离，不能把家庭任务混入宝宝清单。
           t.scope === (this.data.scope || 'baby') &&
           // “全部宝宝”只扩大宝宝范围，家庭任务无需与不存在的babyId比较。
@@ -158,7 +170,7 @@ module.exports = {
     const today = d.chinaDate(new Date());
     const timelinePending =
       ['today', 'history'].includes(view) && (!this._snapshot || this._snapshot.date !== today);
-    this.setData({ view, today, date: today, filter: 'all', timelinePending });
+    this.setData({ view, today, date: today, filter: 'all', timelinePending, calendarOpen: false });
     if (timelinePending) {
       // 日期标题可先切换，但必须撤下旧记录和统计，不能把昨日完成状态贴成今天。
       this.setData({
@@ -300,6 +312,33 @@ module.exports = {
     await this.changeDay({ currentTarget: { dataset: { step: dx > 0 ? -1 : 1 } } });
   },
   /**
+   * 认领仅针对点击时的日期和版本，不改变原负责人。
+   * @param {object} event dataset.id 为当天事项编号。
+   * @returns {Promise<void>} 发生并发冲突时回读真实状态。
+   */
+  async toggleClaim(event) {
+    const { date, rows, view, busy } = this.data;
+    const row = rows.find((r) => r.id === event.currentTarget.dataset.id);
+    if (!row || row.done || view !== 'today' || busy || this._choosingClaim) return;
+    this._choosingClaim = true;
+    try {
+      // 避免旧轮询在认领成功后回写旧值，跨午夜或换页后放弃这次点击。
+      if (this._refreshPromise) await this._refreshPromise;
+      if (this.data.gate || this.data.view !== 'today' || date !== this.data.date || this._unloaded)
+        return;
+      const saved = await this.run('setClaim', {
+        taskId: row.id,
+        date,
+        claimed: !row.claimedBy,
+        expectedRevision: row.revision,
+      });
+      // 其他家人抢先认领时主动同步，不用等下一次定时刷新。
+      if (!saved && !this.data.gate) await this.refresh(true);
+    } finally {
+      this._choosingClaim = false;
+    }
+  },
+  /**
    * 完成或撤销当天事项，完成时允许用户主动选择拍照。
    * @param {object} e 勾选事件，dataset.id为当前清单中的事项ID。
    * @returns {Promise<void>} 仅服务端提交成功才显示完成感谢，取消保持原状态。
@@ -310,21 +349,35 @@ module.exports = {
     const row = this.data.rows.find((r) => r.id === e.currentTarget.dataset.id);
     // 页面刷新后行可能已移除，过期点击不能凭旧ID制造完成记录。
     if (!row) return;
-    // 撤销与完成均带版本号，服务端拒绝覆盖其他家人的新状态。
-    if (row.done) {
-      const confirm = await wx.showModal({
-        title: '撤销这次打勾？',
-        content: `${row.subjectName} · ${row.title}`,
-      });
-      // 撤销确认被取消时不提交新revision，也不删除已有完成照片。
-      if (!confirm.confirm) return;
-    }
-    // 拍照期间也阻止重复点击；取消拍照或上传失败时保留未完成状态。
+    // 从首次确认开始防连点，且把操作绑定在点击时的日期和页面。
+    const { date } = this.data;
+    const generation = this._navigationVersion;
     this._completing = true;
     try {
+      // 家人可协助完成，但先告知已有认领，减少重复照护。
+      if (!row.done && row.claimedBy && !row.claimedByMe) {
+        const answer = await wx.showModal({
+          title: row.claimName + ' 正在做',
+          content: '已经和家人确认这件事完成了吗？',
+          confirmText: '继续打勾',
+        });
+        if (!answer.confirm) return;
+      }
+      // 撤销与完成均带版本号，服务端拒绝覆盖其他家人的新状态。
+      if (row.done) {
+        const confirm = await wx.showModal({
+          title: '撤销这次打勾？',
+          content: `${row.subjectName} · ${row.title}`,
+        });
+        // 撤销确认被取消时不提交新revision，也不删除已有完成照片。
+        if (!confirm.confirm) return;
+      }
+      // 选择拍照前先核实日期，避免把相机返回的记录绑定到次日。
+      if (this.data.date !== date || generation !== this._navigationVersion) return;
       // 照片可选；直接完成不会申请相机权限或创建占位照片。
       let photoId = '';
-      if (!row.done) {
+      // @media-begin
+      if (!row.done && !this.data.demo) {
         let choice;
         try {
           // 先由用户明确选择拍照，不能因为点击完成而自动打开系统相机。
@@ -339,12 +392,23 @@ module.exports = {
           if (!photoId) return;
         }
       }
+      // @media-end
+      // 系统相机返回时页面可能已经刷新、退出家庭或进入新的一天。
+      if (
+        this._unloaded ||
+        this.data.gate ||
+        this.data.view !== 'today' ||
+        this.data.date !== date ||
+        this.data.today !== date ||
+        generation !== this._navigationVersion
+      )
+        return;
       // 预期版本来自点击时那一行，另一位家人并发更新后必须由服务端拒绝覆盖。
       await this.run(
         'complete',
         {
           taskId: row.id,
-          date: this.data.today,
+          date,
           done: !row.done,
           expectedRevision: row.revision,
           photoId,

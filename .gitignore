@@ -11,3 +11,4 @@ project.private.config.json
 *.log
 .DS_Store
 local-data/
+/dist/family/

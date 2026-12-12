@@ -125,6 +125,17 @@ const days = root(
         { day_id: 'record_id' },
         'nudge_key'
       ),
+      // 认领只影响当天，不改变周期及已有位图顺序。
+      child(
+        'claims',
+        'map',
+        node('care_task_claims', [
+          ['memberId', 'member_id'],
+          ['at', 'claimed_at'],
+        ]),
+        { day_id: 'record_id' },
+        'task_id'
+      ),
     ]
   )
 );
@@ -162,11 +173,42 @@ const posts = root(
         },
         'member_id'
       ),
+      child(
+        'comments',
+        'array',
+        node('care_post_comments', [
+          ['id', 'id'],
+          ['authorId', 'author_id'],
+          ['authorName', 'author_name'],
+          ['text', 'comment_text', 'text'],
+          ['createdAt', 'created_at'],
+          ['replyTo', 'reply_to'],
+          ['replyName', 'reply_name'],
+        ]),
+        { post_id: 'record_id' }
+      ),
     ]
   )
 );
 
 const ROOTS = {
+  // 测量按毫米和克落整数列，不给每次家庭快照增加历史记录。
+  care_growth: root(
+    node('care_growth_records', [
+      ['id', 'id'],
+      ['ownerId', 'owner_id'],
+      ['babyId', 'baby_id'],
+      ['authorId', 'author_id'],
+      ['authorName', 'author_name'],
+      ['date', 'date'],
+      ['heightMm', 'height_mm', 'number'],
+      ['weightG', 'weight_g', 'number'],
+      ['note', 'growth_note', 'text'],
+      ['createdAt', 'created_at'],
+      ['deletedAt', 'deleted_at'],
+      ['deletedBy', 'deleted_by'],
+    ])
+  ),
   care_home: home,
   care_days: days,
   care_users: root(

@@ -8,6 +8,49 @@ const { ROOTS, resolve, tablesFor, encodeDocument, decodeDocument } = require('.
 function relationalAccess(connection) {
   return {
     /**
+     * 仅读取成长列表排序所需的轻量字段，跨年查询不逐篇装配评论、点赞和照片。
+     * @param {string} collection 服务端指定成长或照片集合，审核空间由适配器附加前缀。
+     * @param {string} ownerId 已鉴权家庭标识。
+     * @param {string} babyId 宝宝筛选，空串表示整个家庭。
+     * @param {string[]} [ids] 如指定则取当前页摘要，最多12条。
+     * @returns {Promise<object[]>} 日期索引或当前页摘要，其他集合拒绝访问。
+     */
+    async journalRows(collection, ownerId, babyId, ids) {
+      const { definition, namespace } = resolve(collection);
+      if (![ROOTS.care_growth, ROOTS.care_photo_posts].includes(definition))
+        throw Error('不支持的成长记录类型');
+      // 两种集合主键与日期列一致。仅测量记录需要额外数值，便于计算近期变化。
+      const measures =
+        definition === ROOTS.care_growth ? ', height_mm AS heightMm, weight_g AS weightG' : '';
+      const params = babyId ? [namespace, ownerId, babyId] : [namespace, ownerId];
+      let details = '',
+        filter = '';
+      if (ids) {
+        if (!Array.isArray(ids) || !ids.length || ids.length > 12)
+          throw Error('成长记录分页不正确');
+        // 仅为当前页取文字与图片数量，避免为每篇动态单独跨云读取全部子表。
+        details =
+          ', author_name AS authorName, author_id AS authorId, owner_id AS ownerId, ' +
+          (definition === ROOTS.care_growth
+            ? 'growth_note AS note'
+            : 'content AS text, (SELECT COUNT(*) FROM care_post_images i WHERE i.namespace=r.namespace AND i.post_id=r.record_id) AS photoCount');
+        filter = ' AND record_id IN (' + ids.map(() => '?').join(',') + ')';
+        params.push(...ids);
+      }
+      const [rows] = await connection.execute(
+        'SELECT record_id AS id, baby_id AS babyId, date, created_at AS createdAt' +
+          measures +
+          details +
+          ' FROM ' +
+          definition.table +
+          " r WHERE namespace=? AND owner_id=? AND (deleted_at IS NULL OR deleted_at='')" +
+          (babyId ? ' AND baby_id=?' : '') +
+          filter,
+        params
+      );
+      return rows;
+    },
+    /**
      * 装配一个业务实体及其子表，读取同一事务的一致快照。
      * @param {string} collection 静态映射的业务类别，可带审核前缀。
      * @param {string} id 原业务主键。
@@ -142,6 +185,7 @@ async function createRelationalRepository(pool) {
   }
   return {
     get: (collection, id) => transaction((tx) => tx.get(collection, id)),
+    journalRows: (...args) => transaction((tx) => tx.journalRows(...args)),
     put: (collection, id, value) => transaction((tx) => tx.put(collection, id, value)),
     list: (collection, filter, limit) => transaction((tx) => tx.list(collection, filter, limit)),
     transaction,

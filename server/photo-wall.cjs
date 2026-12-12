@@ -108,6 +108,77 @@ function createPhotoWall(repo, { readMember, hash, randomId, now, avatars, photo
   const activity = createActivityRecorder({ repo, now, randomId });
   // 发布只接收随机照片标识，真实身份始终来自会话和当前家庭成员表。
   const actorId = (openid) => hash(openid).slice(0, 32);
+
+  /**
+   * 构造评论区，列表默认只带最近三条，减少滚动时传输的正文。
+   * @param {object} post 已校验的动态。
+   * @param {object} home 当前家庭。
+   * @param {string} id 阅读者的内部身份。
+   * @param {boolean} full 展开时返回全部评论。
+   * @returns {object} 评论数、称呼、回复关系和逐条删除权限。
+   */
+  function commentView(post, home, id, full) {
+    const all = post.comments || [];
+    // 回复只引用称呼，删除原评论后不保留被删除的正文副本。
+    const comments = (full ? all : all.slice(-3)).map((c) => ({
+      id: c.id,
+      name: c.authorName,
+      text: c.text,
+      replyName: c.replyName,
+      time: d.chinaDate(c.createdAt).slice(5) + ' ' + d.chinaTime(c.createdAt),
+      canDelete: id === home.ownerId || id === c.authorId,
+    }));
+    return { comments, commentCount: all.length };
+  }
+
+  /**
+   * 读写照片讨论，和点赞共用动态事务，避免两类更新互相覆盖。
+   * @param {string} openid 服务端会话身份。
+   * @param {object} data 目标动态、正文、可选回复或删除编号。
+   * @param {string} mode 由动作白名单确定的 add、delete 或 list。
+   * @returns {Promise<object>} 最新评论区，失效身份或无权删除时拒绝。
+   */
+  async function comment(openid, data, mode) {
+    const prior = await readMember(openid),
+      id = actorId(openid);
+    check(typeof data.postId === 'string' && POST_ID.test(data.postId), '动态编号不正确');
+    return repo.transaction(async (tx) => {
+      const home = await currentHome(tx, prior, id);
+      const post = await tx.get('care_photo_posts', data.postId);
+      check(post && post.ownerId === home.ownerId && !post.deletedAt, '动态已删除或无权访问');
+      if (mode === 'list') return commentView(post, home, id, true);
+      const comments = post.comments || [];
+      if (mode === 'delete') {
+        const target = comments.find((c) => c.id === data.commentId);
+        check(
+          target && (target.authorId === id || id === home.ownerId),
+          '只能删除自己的评论，或由管理员删除'
+        );
+        post.comments = comments.filter((c) => c.id !== target.id);
+      } else {
+        const text = typeof data.text === 'string' ? data.text.trim() : '';
+        check(text && [...text].length <= 200, '请填写1至200字评论');
+        check(comments.length < 200, '这篇动态的评论已满');
+        // 回复必须指向同一篇仍存在的评论，作者和回复称呼不采信前端。
+        const parent = comments.find((c) => c.id === data.replyTo);
+        check(!data.replyTo || parent, '要回复的评论已删除，请刷新');
+        post.comments = [
+          ...comments,
+          {
+            id: randomId(),
+            authorId: id,
+            authorName: d.assertMember(home, id).name,
+            text,
+            createdAt: now(),
+            replyTo: parent?.id || '',
+            replyName: parent?.authorName || '',
+          },
+        ];
+      }
+      await tx.put('care_photo_posts', post.id, post);
+      return commentView(post, home, id, true);
+    });
+  }
   /**
    * 在事务内重读家庭，避免鉴权后被移除的成员仍完成写入。
    * @param {object} tx 当前写事务。
@@ -417,6 +488,7 @@ function createPhotoWall(repo, { readMember, hash, randomId, now, avatars, photo
         photos,
         photoCount: photos.length,
         ...postLikes(post, home, id),
+        ...commentView(post, home, id, false),
         canDelete: id === home.ownerId || id === post.authorId,
       });
     }
@@ -463,6 +535,9 @@ function createPhotoWall(repo, { readMember, hash, randomId, now, avatars, photo
   async function call(openid, action, data = {}) {
     const started = Date.now();
     const actions = {
+      addPhotoComment: (user, input) => comment(user, input, 'add'),
+      deletePhotoComment: (user, input) => comment(user, input, 'delete'),
+      listPhotoComments: (user, input) => comment(user, input, 'list'),
       photoWallContext,
       uploadWallPhoto,
       publishPhotoPost,

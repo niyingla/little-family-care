@@ -128,7 +128,7 @@ module.exports = {
    */
   async openSharedTask() {
     // 未加入或快照尚未读取时只保留目标，不额外请求家庭资料。
-    if (!this._sharedTask || this.data.gate || !this._snapshot) return;
+    if (!this._sharedTask || this.data.gate || this.data.demo || !this._snapshot) return;
     // 不改变正在执行的业务或刷新目标，避免并发请求消费尚未加载的卡片。
     if (this.data.refreshing || this.data.busy) return;
     const request = this._sharedTask;

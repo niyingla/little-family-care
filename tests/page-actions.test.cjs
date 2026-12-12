@@ -27,6 +27,214 @@ function pageWith(row) {
   };
 }
 
+test('家庭日历能从月底翻到二月，生日迟到不覆盖本月选择，家庭和宝宝计划同日展示', async (t) => {
+  const page = pageWith({});
+  const d = require('../miniprogram/utils/domain');
+  const home = d.createDemo('2028-01-31');
+  home.tasks.push({
+    id: 'appointment',
+    scope: 'family',
+    versions: [
+      {
+        title: '预约',
+        frequency: 'once',
+        effectiveDate: '2028-02-01',
+        startDate: '2028-02-29',
+        executionTime: '10:00',
+      },
+    ],
+  });
+  page._snapshot = { home };
+  page.data.date = '2028-01-31';
+  const original = api.call;
+  t.after(() => {
+    api.call = original;
+  });
+  const pending = {};
+  api.call = async (action, data) =>
+    new Promise((resolve) => {
+      pending[data.month] = resolve;
+    });
+  const jan = page.toggleCalendar();
+  const feb = page.moveMonth({ currentTarget: { dataset: { step: 1 } } });
+  page.pickCalendarDay({ currentTarget: { dataset: { date: '2028-02-29' } } });
+  pending['2028-02']({ events: [{ name: '家人', date: '2028-02-29' }] });
+  await feb;
+  pending['2028-01']({ events: [] });
+  await jan;
+  const { calendar } = page.data;
+  assert.equal(calendar.date, '2028-02-29');
+  assert.equal(calendar.cells.filter((cell) => !cell.blank).length, 29);
+  assert.ok(calendar.agenda.some((row) => row.title === '预约' && row.time === '10:00'));
+  assert.ok(calendar.agenda.some((row) => row.subject === '大宝'));
+  assert.ok(calendar.agenda.some((row) => row.special));
+  assert.equal(page.data.date, '2028-01-31');
+});
+
+test('点日历安排按所属宝宝或家庭进入当天历史，切页后的旧点击无效', async () => {
+  const p = pageWith({});
+  p.data.calendarOpen = true;
+  const date = '2026-10-27';
+  const agenda = [
+    { key: 'one', scope: 'baby', babyId: 'b2' },
+    { key: 'two', scope: 'family' },
+    { key: 'birthday', special: true },
+  ];
+  p.data.calendar = { date, agenda };
+  const targets = [];
+  p.refresh = async (_, target) => targets.push(target);
+  const open = (key) => p.openAgendaHistory({ currentTarget: { dataset: { key } } });
+  await open('one');
+  await open('two');
+  await open('birthday');
+  // 未来无历史，已有同步完成前离开日历也不得强行切回。
+  p.data.calendar.date = '2026-10-29';
+  await open('one');
+  p.data.calendar.date = date;
+  p._refreshPromise = Promise.resolve().then(() => {
+    p.data.calendarOpen = false;
+  });
+  await open('two');
+  assert.deepEqual(
+    targets,
+    ['baby', 'family'].map((scope) => ({
+      view: 'history',
+      date,
+      scope,
+      selectedBaby: scope === 'baby' ? 'b2' : 'all',
+      calendarOpen: false,
+      filter: 'all',
+    }))
+  );
+});
+
+test('家人认领后弹出确认时防连点，跨日不得误勾第二天', async (t) => {
+  const p = pageWith({ id: 'task', claimedBy: 'other', claimName: '家人' });
+  const event = { currentTarget: { dataset: { id: 'task' } } };
+  const before = global.wx;
+  t.after(() => {
+    global.wx = before;
+  });
+  let prompts = 0;
+  const sent = [];
+  p.data.demo = true;
+  global.wx = {
+    showModal: async () => {
+      prompts++;
+      p.data.today = p.data.date = '2026-10-29';
+      return { confirm: true };
+    },
+  };
+  p.run = async (_, payload) => sent.push(payload);
+  await Promise.all([p.toggle(event), p.toggle(event)]);
+  assert.equal(prompts, 1);
+  assert.equal(sent.length, 0);
+  // 过期确认也要解锁，下次点击新日期才允许提交。
+  await p.toggle(event);
+  assert.equal(sent[0].date, '2026-10-29');
+});
+
+test('跨午夜或重复点击认领不重复提交，也不占用第二天的事项', async () => {
+  const p = pageWith({ id: 'today', revision: 3 });
+  const event = { currentTarget: { dataset: { id: 'today' } } };
+  const sent = [];
+  p.run = async (action, input) => {
+    sent.push({ action, input });
+    return {};
+  };
+  p._refreshPromise = Promise.resolve().then(() => {
+    p.data.date = '2026-10-29';
+  });
+  await p.toggleClaim(event);
+  assert.equal(sent.length, 0);
+  await Promise.all([p.toggleClaim(event), p.toggleClaim(event)]);
+  assert.deepEqual(sent, [
+    {
+      action: 'setClaim',
+      input: { date: '2026-10-29', taskId: 'today', claimed: true, expectedRevision: 3 },
+    },
+  ]);
+});
+
+test('评论发送中保留页面的点赞和图片，过期回包不进入另一篇动态', async (t) => {
+  const original = api.call;
+  t.after(() => {
+    api.call = original;
+  });
+  const p = pageWith({});
+  p.data.view = 'photos';
+  p.data.wallPosts = [{ id: 'post', comments: [{ id: 'c', name: '妈妈' }], cover: 'original' }];
+  p.openComment({ currentTarget: { dataset: { id: 'post', reply: 'c' } } });
+  p.data.commentDraft.text = '收到';
+  let finish;
+  api.call = async (action, data) => {
+    assert.equal(action, 'addPhotoComment');
+    assert.equal(data.replyTo, 'c');
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  };
+  p._wallGeneration = 3;
+  const request = p.sendComment();
+  p.data.wallPosts[0].likedByMe = true;
+  p._wallGeneration++;
+  finish({ comments: [{ name: '爸爸' }], commentCount: 1 });
+  await request;
+  assert.equal(p.data.wallPosts[0].cover, 'original');
+  assert.equal(p.data.wallPosts[0].likedByMe, true);
+  assert.equal(p.data.wallPosts[0].comments[0].name, '妈妈');
+  assert.equal(p.data.busy, false);
+});
+
+test('切到微信聊天中断取图，但已经送达的点赞与评论仍然完成并解锁', async (t) => {
+  const p = pageWith({});
+  const previous = api.call;
+  t.after(() => {
+    api.call = previous;
+  });
+  p.data.view = 'photos';
+  p._wallGeneration = 7;
+  p.data.wallPosts = [{ id: 'p', likes: [], likedByMe: false }];
+  p.data.commentDraft = { postId: 'p', text: '好呀' };
+  // 交错完成两个请求，防止评论更新覆盖同一帖子的点赞。
+  api.call = async (action) =>
+    action === 'addPhotoComment'
+      ? { comments: [{ id: 'c' }], commentCount: 1 }
+      : { likes: [{ name: '妈妈' }], likedByMe: true };
+  const like = p.toggleWallLike({ currentTarget: { dataset: { id: 'p' } } });
+  const comment = p.sendComment();
+  p.onHide();
+  await Promise.all([like, comment]);
+  assert.equal(p.wallImageTaskActive({ generation: 7, id: 'p' }), false);
+  assert.equal(p.data.wallPosts[0].likePending, false);
+  assert.equal(p.data.wallPosts[0].likedByMe, true);
+  assert.equal(p.data.commentDraft, null);
+  assert.equal(p.data['wallPosts[0].commentCount'], 1);
+  assert.equal(p.data.busy, false);
+});
+
+test('切换宝宝筛选时，即使查询失败也不把别的宝宝照片挂在新名字下', async (t) => {
+  const p = pageWith({});
+  const previous = api.call;
+  t.after(() => {
+    api.call = previous;
+  });
+  p.data.view = 'photos';
+  p.data.wallBabyOptions = [{ id: 'all' }, { id: 'b2' }];
+  p.data.wallPosts = [{ id: 'old' }];
+  p.data.wallCursor = 'old';
+  p.data.commentDraft = { postId: 'old', text: '回复' };
+  api.call = async () => {
+    throw Error('请重试');
+  };
+  await p.changeWallBaby({ detail: { value: 1 } });
+  assert.equal(p.data.wallBabyId, 'b2');
+  assert.deepEqual(p.data.wallPosts, []);
+  assert.equal(p.data.commentDraft, null);
+  assert.equal(p.data.wallCursor, '');
+  assert.equal(p.data.wallNotice, '请重试');
+});
+
 test('管理员先填写身份再生成邀请，卡片不含称呼和家庭身份', async (t) => {
   const originalCall = api.call,
     previousWx = global.wx;

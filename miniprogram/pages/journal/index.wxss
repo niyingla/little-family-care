@@ -1,0 +1,120 @@
+.journal-title {
+  margin: 20rpx 0 30rpx;
+  gap: 18rpx;
+  word-break: break-all;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20rpx;
+  margin: 22rpx 0;
+}
+.metric,
+.memory-intro {
+  background: #edf1e6;
+  color: #647657;
+  border-radius: 30rpx;
+  padding: 26rpx;
+}
+.metric:nth-child(2),
+.memory-intro {
+  background: #f9eadd;
+  color: #996749;
+}
+.measure {
+  font-size: 48rpx;
+  font-weight: 600;
+}
+.trend-bars {
+  display: flex;
+  gap: 8rpx;
+  align-items: flex-end;
+  height: 94rpx;
+  margin: 16rpx 0;
+}
+.trend-bar {
+  flex: 1;
+  max-width: 32rpx;
+  border-radius: 8rpx 8rpx 0 0;
+  background: #a5b392;
+}
+.metric:nth-child(2) .trend-bar {
+  background: #dcaa89;
+}
+.trend-bar.selected-bar {
+  background: #617950;
+}
+.metric:nth-child(2) .selected-bar {
+  background: #b97149;
+}
+.moment {
+  border-left: 3rpx solid #dedfcf;
+  padding: 2rpx 0 12rpx 28rpx;
+  margin-left: 10rpx;
+}
+.moment-date {
+  position: relative;
+  color: #796d60;
+  font-size: 26rpx;
+  margin: 8rpx 0 16rpx;
+}
+.moment-date::before {
+  content: '';
+  position: absolute;
+  width: 16rpx;
+  height: 16rpx;
+  left: -37rpx;
+  top: 12rpx;
+  background: #9dab88;
+  box-shadow: 0 0 0 6rpx #fcf8f1;
+  border-radius: 50%;
+}
+.memory-intro {
+  margin: 10rpx 0 38rpx;
+}
+.note {
+  word-break: break-all;
+  white-space: pre-wrap;
+  margin-top: 18rpx;
+}
+.values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 22rpx;
+  font-weight: 600;
+  margin-top: 16rpx;
+}
+.journal-photo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 14rpx;
+  background: #f7f3eb;
+  color: #7e876c;
+  padding: 14rpx;
+  margin-top: 18rpx;
+  border-radius: 20rpx;
+  font-size: 24rpx;
+  min-height: 172rpx;
+}
+.journal-photo image {
+  width: 100%;
+  height: 400rpx;
+}
+.moment .text-button {
+  width: auto;
+  flex-shrink: 0;
+}
+.moment .section-row {
+  margin: 0;
+  gap: 14rpx;
+  word-break: break-all;
+}
+.moment .baby-tag {
+  max-width: 42%;
+}
+.moment .section-row .footnote {
+  flex: 1;
+  min-width: 0;
+}

@@ -18,12 +18,18 @@ function clearIdentityPage(page, reviewMode) {
   clearInterval(page._poll);
   // 不只关闭可见gate，内存快照和邀请预填也必须撤下，避免随后重新渲染。
   page._snapshot = null;
+  // 往年或下月的生日推算可能尚未返回，同步撤销原身份的查询和缓存。
+  page._calendarSeq = (page._calendarSeq || 0) + 1;
+  page._birthdays = [];
   page._invitePreview = null;
   // 分享定位含原家庭事项及日期，不能在新身份初始化后继续消费。
   page._sharedTask = null;
   page._sharedPhoto = null;
   page.setData({
     gate: true,
+    calendar: null,
+    calendarOpen: false,
+    commentDraft: null,
     // 旧onLoad等回调即使重新创建logger也保持禁用，只有新页面可信bootstrap能恢复上报。
     cloudAvailable: false,
     reviewMode,

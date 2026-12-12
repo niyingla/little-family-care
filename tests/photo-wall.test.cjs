@@ -293,6 +293,42 @@ async function publish(f, openid = 'dad', babyId = 'baby-a', text = '记下今�
   return f.wall.publishPhotoPost(openid, { babyId, text, photoIds: [uploaded.photoId] });
 }
 
+test('评论与点赞并发保留，回复绑定原帖，删除只允许作者本人或管理员', async () => {
+  const f = fixture();
+  const { postId } = await publish(f);
+  const call = (who, action, data = {}) => f.wall.call(who, action, { postId, ...data });
+  const [first] = await Promise.all([
+    call('dad', 'addPhotoComment', { text: '  真可爱 ', authorName: '伪造' }),
+    call('owner', 'setPhotoPostLike', { liked: true }),
+  ]);
+  assert.equal(first.comments[0].name, '爸爸');
+  assert.equal(first.comments[0].text, '真可爱');
+  const commentId = first.comments[0].id;
+  const reply = await call('aunt', 'addPhotoComment', { text: '是啊', replyTo: commentId });
+  assert.equal(reply.comments[1].replyName, '爸爸');
+  assert.equal(reply.comments[0].canDelete, false);
+  await assert.rejects(call('aunt', 'deletePhotoComment', { commentId }), /管理员/);
+  await assert.rejects(call('removed', 'addPhotoComment', { text: 'a' }), /无权/);
+  for (const text of ['  ', '文'.repeat(201)])
+    await assert.rejects(call('dad', 'addPhotoComment', { text }), /200/);
+  const other = await publish(f);
+  await assert.rejects(
+    call('dad', 'addPhotoComment', { ...other, text: '跨帖', replyTo: commentId }),
+    /已删除/
+  );
+  await call('dad', 'addPhotoComment', { text: '1' });
+  await call('dad', 'addPhotoComment', { text: '2' });
+  const post = (await f.wall.listPhotoPosts('owner', { cursor: postId })).posts[0];
+  assert.equal(post.likeCount, 1);
+  assert.equal(post.comments.length, 3);
+  assert.equal(post.commentCount, 4);
+  assert.equal((await call('dad', 'listPhotoComments')).comments.length, 4);
+  await call('owner', 'deletePhotoComment', { commentId });
+  assert.equal((await call('dad', 'listPhotoComments')).commentCount, 3);
+  await call('owner', 'deletePhotoPost');
+  await assert.rejects(call('dad', 'listPhotoComments'), /已删除/);
+});
+
 test('照片墙返回轻量宝宝选项，历史动态默认无人点赞，名单不包含头像下载', async () => {
   const f = fixture();
   await publish(f);
@@ -1056,7 +1092,31 @@ test('真实HTTP照片墙动作只接受已认证成员，点赞、私有图片�
   const liked = await call('setPhotoPostLike', { postId: posted.data.postId, liked: true });
   assert.equal(liked.ok, true);
   assert.equal(liked.data.likes[0].name, '妈妈');
+  // 通过真实 HTTP 动作路由验证评论能持久化，并且不能冒用客户端传入的称呼。
+  const postId = posted.data.postId;
+  const comment = { postId, text: '一起散步', name: '冒用称呼' };
+  assert.equal((await call('addPhotoComment', comment, false)).ok, false);
+  const added = await call('addPhotoComment', comment);
+  assert.equal(added.ok, true);
+  const commentId = added.data.comments[0].id;
+  await call('addPhotoComment', { postId, text: '好呀', replyTo: commentId });
   const list = await call('listPhotoPosts');
+  assert.equal(list.data.posts[0].comments[1].replyName, '妈妈');
+  assert.equal(list.data.posts[0].commentCount, 2);
+  assert.equal((await call('deletePhotoComment', { postId, commentId })).ok, true);
+  // 同一张照片只在对应宝宝的完整时间轴可见，纯测量模式不返回图文内容。
+  const date = require('../miniprogram/utils/domain').chinaDate(new Date());
+  const growth = await call('addGrowth', { babyId, date, height: '86.5', note: '第一次散步' });
+  assert.equal(growth.ok, true);
+  const journal = (mode) => call('familyJournal', { mode, babyId });
+  const all = await journal('growth');
+  assert.ok(all.data.entries.some((entry) => entry.id === postId));
+  const measurements = await journal('measurements');
+  assert.equal(measurements.data.entries.length, 1);
+  assert.equal(measurements.data.entries[0].height, 86.5);
+  assert.equal(Object.hasOwn(measurements.data.entries[0], 'text'), false);
+  const month = await call('calendarBirthdays', { month: date.slice(0, 7) });
+  assert.deepEqual(month.data.events, []);
   assert.equal(list.data.posts.length, 1);
   assert.equal(list.data.posts[0].likedByMe, true);
   assert.equal(list.data.posts[0].likeCount, 1);
@@ -1065,4 +1125,7 @@ test('真实HTTP照片墙动作只接受已认证成员，点赞、私有图片�
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(png, 'base64'));
   assert.equal((await call('deletePhotoPost', { postId: posted.data.postId })).ok, true);
   assert.deepEqual((await call('listPhotoPosts')).data.posts, []);
+  assert.equal((await journal('growth')).data.entries.length, 1);
+  assert.equal((await call('deleteGrowth', { id: growth.data.id })).ok, true);
+  assert.deepEqual((await journal('growth')).data.entries, []);
 });

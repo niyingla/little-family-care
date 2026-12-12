@@ -1,5 +1,5 @@
 {
-  "pages": ["pages/index/index", "pages/review/index"],
+  "pages": ["pages/index/index", "pages/review/index", "pages/journal/index"],
   "window": {
     "navigationBarTitleText": "双宝家暖心小事记",
     "navigationBarBackgroundColor": "#FCF8F1",

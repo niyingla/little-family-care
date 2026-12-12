@@ -1,5 +1,8 @@
 // 表与字段的中文数据字典是唯一来源，建表和现有库注释修缮共用，避免两份说明漂移。
 const TABLES = {
+  care_task_claims: '当日事项认领，同一事项只允许一位有效家人认领',
+  care_post_comments: '照片动态评论与回复，保留发表顺序和称呼',
+  care_growth_records: '宝宝成长记录，测量和成长里程碑可单独填写',
   care_families: '家庭基本资料与配置版本',
   care_users: '微信用户身份及订阅授权标记',
   care_members: '家庭成员资料及成员有效状态',
@@ -35,6 +38,13 @@ const TABLES = {
   care_records: '旧版聚合文档备份，仅用于核对及受控回滚，正式服务不再写入',
 };
 const FIELDS = {
+  claimed_at: '认领时间，UTC时间字符串',
+  comment_text: '评论正文，最多200字，仅家庭内可见',
+  reply_to: '被回复评论的唯一编号，空表示直接评论照片',
+  reply_name: '回复时对方的家庭称呼',
+  height_mm: '身高或身长，单位毫米，未测量时不填写',
+  weight_g: '体重，单位克，未测量时不填写',
+  growth_note: '成长里程碑或备注，最多200字',
   namespace: '数据隔离空间：family正式家庭，review审核沙箱',
   field_mask: '字段存在位图，仅区分缺省与显式空值；不存业务正文，字段顺序变更须迁移',
   record_id: '本业务记录的原始主键，迁移时保持不变',
@@ -135,6 +145,7 @@ const FIELDS = {
   body: '旧版完整JSON文档，仅作迁移核对和回滚备份，正式业务已停写',
 };
 const RECORD_IDS = {
+  care_growth_records: '单条成长记录的唯一编号',
   care_users: '内部成员ID，为微信OpenID的SHA256前32位',
   care_sessions: '登录会话令牌的SHA256摘要，不保存原始令牌',
   care_invites: '一次性邀请令牌的SHA256摘要，不保存原始令牌',
@@ -163,6 +174,8 @@ function description(table, column) {
   // 元数据修缮与新建表使用同一份解释，不能用未知标识符触发任意表变更。
   if (!Object.hasOwn(TABLES, table)) throw new Error('缺少业务表中文说明');
   if (!column) return TABLES[table];
+  if (column === 'author_id' && ['care_post_comments', 'care_growth_records'].includes(table))
+    return '填写此记录的家庭成员编号，由服务端会话确定';
   if (!Object.hasOwn(FIELDS, column)) throw new Error('缺少数据库字段中文说明');
   // 同名主键在登录、邀请和文件表中承载不同摘要，不能用统一“ID”掩盖身份边界。
   if (column === 'record_id') return RECORD_IDS[table] || FIELDS.record_id;

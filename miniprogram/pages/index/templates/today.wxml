@@ -2,13 +2,9 @@
   <view wx:if="{{sharedTaskNotice}}" class="notice shared-task-notice">{{sharedTaskNotice}}</view>
   <view wx:if="{{view === 'today'}}" class="hero">
     <view class="hero-copy">
-      <view class="small-label">TODAY'S LITTLE THINGS</view>
       <view class="hero-title">
-        {{scope === 'family' ? '把日子过好，一起就好。' : '慢慢来，一件一件做。'}}
-      </view>
-      <view class="hero-sub">
-        {{scope === 'family' ? '分担一点小事，多留一点温暖。' : total ?
-        '每一个小勾，都是对宝宝的爱。' : '今天的小事，和家人一起安排。'}}
+        {{total && doneCount===total ? '都做完啦，辛苦了！' : scope === 'family' ?
+        '家里的事，一起做。' : '慢慢来，一件一件做。'}}
       </view>
       <view class="progress-label">
         <text>已完成 {{doneCount}} / {{total}} 件</text>
@@ -30,8 +26,6 @@
     bindtouchstart="startHistorySwipe"
     bindtouchend="endHistorySwipe"
   >
-    <view class="section-title">翻翻成长的小日常</view>
-    <view class="muted">完成的、漏掉的，都如实留下。</view>
     <view class="date-control">
       <button class="date-arrow" data-step="-1" bindtap="changeDay" disabled="{{busy}}">‹</button>
       <picker mode="date" value="{{date}}" end="{{today}}" bindchange="changeDate">
@@ -126,20 +120,31 @@
           <text>{{item.ruleLabel}}</text>
           <text>· {{item.executionTime || '未设时间'}}</text>
         </view>
-        <view wx:if="{{item.done || item.assigneeId}}" class="assignment">
-          {{item.done ? item.completedByName + ' · ' + item.time + ' 完成' : item.assigneeName +
-          (item.mine && item.assigneeName !== '我' ? '（我）' : '') + ' 负责'}}
+        <view wx:if="{{!item.done && item.claimedBy && view==='today'}}" class="claim-row">
+          <text wx:if="{{item.claimedBy}}" class="claim-label">
+            {{item.claimedByMe?'我':item.claimName}}正在做
+          </text>
         </view>
         <view
-          wx:if="{{!item.done && item.executionTime && item.notifyMemberId}}"
-          class="muted footnote"
+          class="care-details"
+          wx:if="{{item.done || item.assigneeId || (item.executionTime && item.notifyMemberId)}}"
         >
-          超时30分钟通知：{{item.notifyMemberName}}
+          <text wx:if="{{item.done || item.assigneeId}}" class="assignment">
+            {{item.done ? item.completedByName + ' · ' + item.time + ' 完成' : item.assigneeName +
+            (item.mine && item.assigneeName !== '我' ? '（我）' : '') + ' 负责'}}
+          </text>
+          <text
+            wx:if="{{!item.done && item.executionTime && item.notifyMemberId}}"
+            class="assignment"
+          >
+            超时30分钟通知{{item.notifyMemberName}}
+          </text>
         </view>
         <view wx:if="{{item.done}}" class="thanks-line">
           ♡ {{item.completedByName}}，感谢你对{{scope === 'family' ? '家庭' :
           item.subjectName}}的付出
         </view>
+        <!-- @media-begin -->
         <button
           wx:if="{{item.photoId}}"
           class="text-button"
@@ -151,30 +156,46 @@
         >
           📷 查看完成照片
         </button>
-        <button
-          wx:if="{{view === 'today'}}"
-          class="text-button"
-          data-id="{{item.id}}"
-          bindtap="toggleFollowing"
-          disabled="{{busy}}"
-        >
-          {{item.following ? '已关注 · 取消' : '♡ 关注完成情况'}} · {{item.followerCount}}人关注
-        </button>
+        <!-- @media-end -->
       </view>
     </view>
-    <view wx:if="{{!item.done && view === 'today'}}" class="task-actions">
+    <view wx:if="{{view === 'today'}}" class="task-actions">
       <button
-        wx:if="{{item.notifyMemberId}}"
+        wx:if="{{!item.done && (!item.claimedBy || item.canRelease)}}"
+        class="claim-action"
+        data-id="{{item.id}}"
+        bindtap="toggleClaim"
+        disabled="{{busy}}"
+      >
+        {{item.claimedBy?'取消认领':'我来做'}}
+      </button>
+      <button
+        class="text-button"
+        data-id="{{item.id}}"
+        bindtap="toggleFollowing"
+        disabled="{{busy}}"
+      >
+        {{item.following ? '♥ 已关注' : '♡ 关注'}}{{item.followerCount?' '+item.followerCount:''}}
+      </button>
+      <button
+        wx:if="{{!item.done && !demo && item.notifyMemberId}}"
         class="nudge"
         data-id="{{item.id}}"
         bindtap="nudge"
         disabled="{{busy || (item.assigneeId && !item.assigneeActive)}}"
       >
-        ♡ 提醒一下
+        提醒一下
       </button>
-      <button wx:if="{{!demo}}" class="share-button" open-type="share" data-id="{{item.id}}">
-        分享给家人 ↗
+      <!-- @media-begin -->
+      <button
+        wx:if="{{!item.done && !demo}}"
+        class="share-button"
+        open-type="share"
+        data-id="{{item.id}}"
+      >
+        分享 ↗
       </button>
+      <!-- @media-end -->
     </view>
   </view>
   <view wx:if="{{!rows.length}}" class="empty">
@@ -196,6 +217,7 @@
     <view class="event-body">
       <view>{{item.actorName}}{{item.label}}「{{item.title}}」</view>
       <view class="muted">{{item.subjectName}} · {{item.time}}</view>
+      <!-- @media-begin -->
       <button
         wx:if="{{item.photoId}}"
         class="text-button"
@@ -207,6 +229,7 @@
       >
         📷 查看当次照片
       </button>
+      <!-- @media-end -->
     </view>
   </view>
   <view wx:if="{{messages.length}}" class="card message-card">
@@ -215,6 +238,6 @@
       <text>{{item.title}}</text>
       <text class="muted">{{item.label}}</text>
     </view>
-    <view class="muted footnote">接口接收成功不等于对方已读；没有授权时可手动分享任务卡片。</view>
+    <view class="muted footnote">接口接收成功不等于对方已读。微信提醒须由接收人主动订阅。</view>
   </view>
 </template>

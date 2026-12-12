@@ -38,6 +38,13 @@ function createReviewRepository(repo) {
     // 不把原始scope作为属性交给业务层，避免后续方法旁路访问正式集合。
     // 只包装最小数据接口，连接池对象及事务句柄不暴露给审核业务。
     return {
+      // 审核时间轴与普通列表一样，任何读取都必须加审核前缀。
+      ...(scope.journalRows
+        ? {
+            journalRows: (collection, ownerId, babyId, ids) =>
+              scope.journalRows(name(collection), ownerId, babyId, ids),
+          }
+        : {}),
       /**
        * 读取当前审核集合中的单份文档。
        * @param {string} collection 受信业务逻辑集合名，必须通过固定前缀映射。

@@ -11,11 +11,26 @@ const {
 const KEY = 'little-family-care-demo-v1';
 const IMAGE_UPLOAD_FIELDS = {
   uploadAvatar: [],
+  // @media-begin
   uploadCompletionPhoto: ['taskId', 'date'],
   uploadWallPhoto: ['scope', 'babyId'],
+  // @media-end
   uploadMemberAvatar: ['memberId'],
 };
 let demo = false;
+let cloudReady = false;
+/**
+ * 用户主动连接后才启用云环境，首屏示例及本机操作不经过这里。
+ * @returns {void} 无云环境或使用自有域名时跳过，初始化失败可稍后重试。
+ */
+function ensureCloudReady() {
+  if (cloudReady || !wx.cloud?.init) return;
+  // 云托管和传统云开发使用不同初始化参数，不为独立 HTTPS 服务启动云开发。
+  if (config.cloudRunEnvId) wx.cloud.init();
+  else if (!config.apiBaseUrl && config.envId) wx.cloud.init({ env: config.envId });
+  else return;
+  cloudReady = true;
+}
 let sessionSequence = 0;
 let reviewLoginAttempt = 0;
 
@@ -68,6 +83,7 @@ function replaceSession(next) {
  * @returns {Function} 只使用该身份的正式或审核路由前缀。
  */
 function sessionTransport(session) {
+  ensureCloudReady();
   // 模式创建后不再随全局变量变化，在途分段不会中途换到另一套数据。
   if (!session.transport)
     session.transport = createTransport(config, wx, { review: session.review });
@@ -461,14 +477,15 @@ async function call(action, data = {}) {
     if (config.cloudRunEnvId || config.cloudRunService || config.apiBaseUrl)
       return callServer(action, data);
     if (!config.envId) throw new Error('家庭共享服务尚未准备好，请先使用本地体验');
-    // 只有未配置新后端时才使用显式配置的云开发环境，不擅自启用示例家庭。
+    // 只有未配置新后端时才使用显式配置的云开发环境。
+    ensureCloudReady();
     const response = await wx.cloud.callFunction({ name: 'family', data: { action, data } });
     if (!response.result || !response.result.ok)
       throw new Error((response.result && response.result.message) || '云端响应异常');
     // 云函数失败明确抛错，成功才返回其业务结果，绝不拼造示例快照。
     return response.result.data;
   }
-  // 以下分支必须由用户主动进入体验模式，存储和身份均与真实家庭隔离。
+  // 初次访问使用独立示例，不允许从真实接口失败静默退回本地。
   const state = loadDemo();
   // 本地模拟操作固定以示例家庭管理员执行，不从页面参数接收扮演身份。
   const actorId = state.home.ownerId;
@@ -505,7 +522,7 @@ async function call(action, data = {}) {
   );
   // 仅业务规则转换成功后才整体保存，校验失败不会留下部分示例变更。
   state.home = next.home;
-  if (action === 'complete' || action === 'nudge') state.days[today] = next.day;
+  if (['complete', 'nudge', 'setClaim'].includes(action)) state.days[today] = next.day;
   // 只有当天执行动作写入日记录；任务编辑通过家庭版本控制历史边界。
   wx.setStorageSync(KEY, state);
   // 体验版只保存催办记录，不把模拟操作说成已发微信。
@@ -522,6 +539,8 @@ module.exports = {
   cancelReviewLogin,
   isReviewMode: () => activeSession.review,
   hasReviewSession: () => activeSession.review && !!activeSession.token,
+  // 只复用同一进程内主动连接成功的身份，卡片参数无权触发首次登录。
+  hasFamilySession: () => !demo && !activeSession.review && !!activeSession.token,
   config,
   setDemo: (value) => {
     // 审核访问不能借体验按钮静默回退为另一身份，必须明确退出审核后再选择。

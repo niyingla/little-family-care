@@ -10,6 +10,7 @@ const SQL_TYPES = {
 };
 // 常用检索列独立建索引，日期、状态和操作者不再依赖JSON_CONTAINS全集合筛选。
 const INDEXES = {
+  care_growth_records: [['owner_id', 'baby_id', 'date']],
   care_members: [['home_id', 'id']],
   care_babies: [['home_id', 'id']],
   care_tasks: [['home_id', 'id']],

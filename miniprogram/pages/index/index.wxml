@@ -1,8 +1,11 @@
 <import src="templates/today.wxml" />
+<import src="templates/calendar.wxml" />
 <import src="templates/tasks.wxml" />
 <import src="templates/family.wxml" />
 <import src="templates/forms.wxml" />
+<!-- @media-begin -->
 <import src="templates/photo-wall.wxml" />
+<!-- @media-end -->
 <view class="page">
   <view wx:if="{{!ready}}" class="loading">正在打开双宝家暖心小事记…</view>
   <block wx:elif="{{gate}}">
@@ -23,6 +26,7 @@
       <view class="muted">只对管理员邀请的家人开放，安心记录每一天。</view>
       <block wx:if="{{cloudAvailable}}">
         <input
+          wx:if="{{bootstrap.canCreate || token}}"
           class="field"
           placeholder="你在家中的称呼，如：妈妈"
           maxlength="12"
@@ -66,7 +70,7 @@
         家庭共享服务尚未准备好，可以先体验界面与任务功能。
       </view>
       <button wx:if="{{cloudConfigured && error}}" class="primary" bindtap="boot">重新连接</button>
-      <button class="soft" bindtap="startDemo">先体验一下</button>
+      <button class="soft" bindtap="startDemo">返回示例清单</button>
       <button class="text-button" bindtap="openReviewLogin" disabled="{{busy}}">
         审核专用登录
       </button>
@@ -85,23 +89,20 @@
       <view class="muted">本环境不读取真实家庭资料，也不发送真实微信通知。</view>
     </view>
     <view wx:if="{{demo}}" class="demo-banner">
-      <text>本地体验 · 示例家庭 · 不发送微信通知</text>
-      <text class="demo-exit" bindtap="leaveDemo">退出</text>
-    </view>
-    <view class="heading">
       <view>
-        <view class="eyebrow">OUR LITTLE FAMILY</view>
-        <view class="brand">
-          双宝家暖心小事记
-          <text class="brand-flower">✿</text>
-        </view>
+        <view>{{token?'收到家庭邀请 · 连接后查看':'示例家庭 · 仅保存在本机'}}</view>
       </view>
-      <view class="family-badge" bindtap="switchTab" data-id="family">♡ 一起照顾</view>
+      <button class="demo-exit" bindtap="leaveDemo" disabled="{{busy}}">连接家庭</button>
     </view>
     <view wx:if="{{error}}" class="error">
       {{error}}
       <text bindtap="refresh">点击重试</text>
     </view>
+    <template
+      wx:if="{{(view==='today'||view==='history') && !timelinePending}}"
+      is="calendar"
+      data="{{calendar,calendarOpen,calendarPending,calendarError,scope,today,busy,week,view,date}}"
+    />
     <view wx:if="{{view !== 'family' && view !== 'photos'}}" class="scope-tabs">
       <view
         class="scope-tab {{scope === 'baby' ? 'active' : ''}}"
@@ -161,11 +162,13 @@
       {{refreshing ? '正在读取这一天的记录…' : '这一天的记录尚未加载，请下拉重试。'}}
     </view>
     <template wx:if="{{view === 'tasks'}}" is="tasks" data="{{scope,taskList,busy}}" />
+    <!-- @media-begin -->
     <template
       wx:if="{{view === 'photos'}}"
       is="photoWall"
-      data="{{demo,busy,wallPosts,wallCursor,wallLoading,wallNotice,wallBabyOptions,wallBabyIndex,wallComposerBabies,wallComposerIndex,wallComposerOpen,wallTargetsReady,wallDraft,wallUploading,wallPublishedId,sharedPhotoId}}"
+      data="{{demo,busy,commentDraft,wallPosts,wallCursor,wallLoading,wallNotice,wallBabyOptions,wallBabyIndex,wallComposerBabies,wallComposerIndex,wallComposerOpen,wallTargetsReady,wallDraft,wallUploading,wallPublishedId,sharedPhotoId}}"
     />
+    <!-- @media-end -->
     <template
       wx:if="{{view === 'family'}}"
       is="family"

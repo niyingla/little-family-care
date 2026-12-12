@@ -8,11 +8,15 @@ const family = require('./controllers/family');
 const invitations = require('./controllers/invitations');
 const following = require('./controllers/following');
 const birthdays = require('./controllers/birthdays');
+const calendar = require('./controllers/calendar');
+const review = require('./controllers/review');
+// @media-begin
 const completionPhotos = require('./controllers/completion-photos');
 const sharing = require('./controllers/sharing');
 const photoWall = require('./controllers/photo-wall');
-const review = require('./controllers/review');
+const comments = require('./controllers/comments');
 const { shareTaskCard } = require('../../utils/task-feedback');
+// @media-end
 const { createActivityLogger, instrumentPage } = require('../../utils/activity-client');
 const STARTUP_RETRY_DELAY_MS = 800;
 
@@ -24,9 +28,13 @@ Page(
     ...invitations,
     ...following,
     ...birthdays,
+    ...calendar,
+    // @media-begin
     ...completionPhotos,
     ...sharing,
     ...photoWall,
+    ...comments,
+    // @media-end
     ...review,
     data: {
       ready: false,
@@ -74,6 +82,9 @@ Page(
       birthdayDays: [],
       birthdayMessages: [],
       wallPosts: [],
+      calendarOpen: false,
+      calendar: null,
+      commentDraft: null,
       wallCursor: '',
       wallLoading: false,
       wallNotice: '',
@@ -105,22 +116,28 @@ Page(
         { id: 'today', icon: '☀', label: '今天' },
         { id: 'history', icon: '◷', label: '历史' },
         { id: 'tasks', icon: '☷', label: '任务' },
+        // @media-begin
         { id: 'photos', icon: '▧', label: '照片墙' },
+        // @media-end
         { id: 'family', icon: '♡', label: '家人' },
       ],
     },
 
     /**
-     * 读取进入页面的定位参数，并以可信登录状态初始化家庭。
+     * 首次启动直接体验家庭清单，当前进程已有会话才恢复连接。
      * @param {object} query 微信页面参数，可含邀请令牌或事项定位信息，不含可信身份。
      * @returns {Promise<void>} 初始化完成后记录当前页面访问，失败由页面展示。
      */
     async onLoad(query) {
       // 邀请链接只携带随机token，受邀人接受后由服务端原子校验并加入。
       this.setData({ token: (query && query.invite) || '' });
+      // @media-begin
       this.receiveSharedTask(query);
       this.receiveSharedPhoto(query);
-      await this.boot();
+      // @media-end
+      // 邀请与分享参数只暂存。即使带卡片首次进入，也要先由本人选择连接。
+      if (api.hasFamilySession() || api.isReviewMode()) await this.boot();
+      else await this.startDemo();
       if (!this._unloaded)
         this.recordActivity({ kind: 'page_view', view: this.data.gate ? 'gate' : this.data.view });
     },
@@ -133,14 +150,18 @@ Page(
       if (this.data.ready)
         this.recordActivity({ kind: 'page_view', view: this.data.gate ? 'gate' : this.data.view });
       if (this.data.ready && !this.data.gate) this.refresh();
+      // @media-begin
       // 从原生图片预览或微信聊天返回时，恢复可见网格监听，不下载离屏历史。
+      this._wallHidden = false;
       if (!this.data.gate && this.data.view === 'photos')
         void this.observeWallPosts(this.data.wallPosts, this._wallGeneration);
+      // @media-end
       // 定期拉取可见页面，家人操作后会同步；不在后台持续运行。
       clearInterval(this._poll);
       this._poll = setInterval(() => {
         // 编辑和提交时跳过静默同步，避免刷新覆盖用户正在确认的内容。
-        if (!this.data.gate && !this.data.modal && !this.data.busy) this.refresh(true);
+        if (!this.data.gate && !this.data.demo && !this.data.modal && !this.data.busy)
+          this.refresh(true);
       }, 20000);
     },
     /**
@@ -150,8 +171,11 @@ Page(
     onHide() {
       // 后台页面不继续拉取家庭快照，降低网络和云调用消耗。
       clearInterval(this._poll);
-      // 退出可见页面后取消未启动的照片墙首图，旧返回不能更新后台页面。
-      this.cancelWallCovers();
+      // @media-begin
+      // 暂时进入聊天只暂停取图，已提交的点赞和评论仍需收到结果并解锁。
+      this._wallHidden = true;
+      this.pauseWallImages();
+      // @media-end
       if (this._activity) void this._activity.flush();
     },
     /**
@@ -163,7 +187,7 @@ Page(
       this._unloaded = true;
       // 实例销毁时清理两类计时器，防止旧页面重复同步和重复上报。
       clearInterval(this._poll);
-      this.cancelWallCovers();
+      this.cancelWallCovers?.();
       if (this._activity) this._activity.stop();
     },
     /**
@@ -172,17 +196,36 @@ Page(
      */
     async onPullDownRefresh() {
       try {
+        // @media-begin
+        // 评论提交期间不并发刷新整墙，避免覆盖刚保存的评论。
+        if (this.data.view === 'photos' && this.data.busy) return;
         // 照片墙手动刷新只更新动态元数据，仍不下载历史图片。
-        if (!this.data.gate && this.data.view === 'photos' && !this._sharedPhoto)
+        if (!this.data.gate && this.data.view === 'photos' && !this._sharedPhoto) {
           await this.loadPhotoWall(true);
-        else await (this.data.gate ? this.boot() : this.refresh());
+          return;
+        }
+        // @media-end
+        await (this.data.gate ? this.boot() : this.refresh());
         // 网络恢复后继续未完成的卡片定位；请求失败时仍保留目标供下次重试。
-        if (!this.data.gate) await this.openSharedTask();
-        if (!this.data.gate) await this.openSharedPhoto();
+        if (!this.data.gate) await this.openSharedTask?.();
+        if (!this.data.gate) await this.openSharedPhoto?.();
       } finally {
         // 下拉动画独立于业务请求，失败或定位不到事项也必须结束。
         wx.stopPullDownRefresh();
       }
+    },
+    /**
+     * 两个入口复用记录页，不把家庭身份或照片链接写进路径。
+     * @param {object} event 宝宝卡片提供编号，照片墙不传编号。
+     * @returns {void} 忙碌或本地体验时留在当前页。
+     */
+    openJournal(event) {
+      if (this.data.demo || this.data.busy || this.data.gate) return;
+      // 只有宝宝入口可以指定成长记录的归属。
+      const id = event.currentTarget.dataset.id;
+      wx.navigateTo({
+        url: '/pages/journal/index' + (id ? '?babyId=' + encodeURIComponent(id) : ''),
+      });
     },
 
     /**
@@ -226,8 +269,8 @@ Page(
         if (status.member) {
           // 先取得授权快照再处理卡片，分享路径本身不授予成员访问权限。
           await this.refresh();
-          await this.openSharedTask();
-          await this.openSharedPhoto();
+          await this.openSharedTask?.();
+          await this.openSharedPhoto?.();
         } else if (this.data.token && !status.canCreate) {
           // 邀请链接只传令牌，登录后才读取该邀请的展示资料。
           await this.loadInvitePreview();
@@ -263,21 +306,36 @@ Page(
     },
 
     /**
-     * 按用户选择进入独立的本地体验。
+     * 在同一家庭应用中使用可操作的示例，不代替用户的云端家庭。
      * @returns {Promise<void>} 加载示例家庭，不发送真实家庭通知。
      */
     async startDemo() {
-      // 体验数据源只能由本次主动选择切换，真实连接失败不能隐式进入此路径。
+      // 切换先作废旧快照和身份。保留待处理邀请，连接后才能查预填资料。
+      if (this.data.busy || this.data.refreshing || api.isReviewMode()) return;
+      this._navigationVersion = (this._navigationVersion || 0) + 1;
+      this._snapshot = null;
       api.setDemo(true);
-      // 用户主动进入本地体验，不会因云端失败悄悄展示缓存家庭资料。
       this.setData({
+        ready: true,
         demo: true,
+        view: 'today',
+        scope: 'baby',
+        filter: 'all',
+        cloudAvailable: false,
+        joinName: '',
+        joinRelation: '',
+        inviteNotice: '',
+        bootstrap: {},
+        calendarOpen: false,
+        calendar: null,
+        commentDraft: null,
         gate: false,
         date: d.chinaDate(new Date()),
         selectedBaby: 'all',
         error: '',
       });
-      // 日期及宝宝筛选重新初始化，避免把真实页面的筛选带入示例家庭。
+      // 重新进入示例后再次使用邀请需重新核实，不能沿用失效预填。
+      this._invitePreview = null;
       await this.refresh();
     },
     /**
@@ -285,12 +343,33 @@ Page(
      * @returns {Promise<void>} 示例资料先清空，真实初始化成功后再展示家庭。
      */
     async leaveDemo() {
+      if (!this.data.demo || this.data.busy || this.data.modal || this._unloaded) return;
+      if (this._refreshPromise) await this._refreshPromise;
+      if (!this.data.demo || this.data.busy || this._unloaded) return;
+      this._navigationVersion = (this._navigationVersion || 0) + 1;
       // 数据源切回真实服务后立即丢弃示例快照，失败时不能继续显示为真实数据。
       api.setDemo(false);
       this._snapshot = null;
       this.setData({
         demo: false,
         gate: true,
+        view: 'today',
+        scope: 'baby',
+        filter: 'all',
+        selectedBaby: 'all',
+        owner: false,
+        calendarOpen: false,
+        calendar: null,
+        commentDraft: null,
+        profileEditorOpen: false,
+        profileMemberId: '',
+        profileName: '',
+        birthdayMessages: [],
+        total: 0,
+        doneCount: 0,
+        progress: 0,
+        wallBabyOptions: [],
+        wallComposerBabies: [],
         // 任务、成员和执行流水一起撤下，防止切换数据源时短暂混显。
         rows: [],
         babies: [],
@@ -311,6 +390,8 @@ Page(
       });
       // 欢迎页先恢复可见，再由服务端决定当前用户是否能够进入家庭。
       await this.boot();
+      if (!this._unloaded && this.data.cloudAvailable)
+        this.recordActivity({ kind: 'page_view', view: this.data.gate ? 'gate' : this.data.view });
     },
 
     /**
@@ -392,8 +473,9 @@ Page(
         });
         // 派生清单使用新快照及新筛选，不能复用另一日期的完成状态。
         this.renderRows();
+        if (this.data.calendarOpen) this.paintCalendar();
         // 家庭快照迟于照片墙打开时也同步选项，宝宝改名或新增无需反复退出进入。
-        if (this.data.view === 'photos') this.syncWallTargets(snapshot.home.babies);
+        if (this.data.view === 'photos') this.syncWallTargets?.(snapshot.home.babies);
         // 明确成功信号，分享控制器此时才允许消费定位请求。
         return true;
       } catch (error) {
@@ -406,10 +488,15 @@ Page(
         // 被移除后立即清空已显示的家庭资料，不退回本地体验绕过权限。
         if (/无权/.test(error.message)) {
           this._navigationVersion = (this._navigationVersion || 0) + 1;
-          this.cancelWallCovers();
+          this.cancelWallCovers?.();
           this._snapshot = null;
+          this._calendarSeq = (this._calendarSeq || 0) + 1;
+          this._birthdays = [];
           this.setData({
             gate: true,
+            calendar: null,
+            calendarOpen: false,
+            commentDraft: null,
             timelinePending: false,
             babies: [],
             members: [],
@@ -475,22 +562,28 @@ Page(
      * @returns {object} 微信卡片标题与页面路径，不携带成员身份或越权参数。
      */
     onShareAppMessage(e) {
+      // @media-begin
       const dataset = (e && e.target && e.target.dataset) || {};
       // 只有动态按钮能启用照片封面，右上角菜单仍分享小程序入口。
       if (dataset.kind === 'photo') return this.buildWallShareCard(dataset.id);
+      // @media-end
       // 平台发送的分享卡片由用户手动选择收件人；不会自动私信或拉人入家。
       if (this.data.modal === 'invite' && this.data.inviteToken && !this.data.demo)
         return {
           title: '邀请你一起照顾宝宝 ♡',
+          imageUrl: '/assets/family-icon.png',
           path: `/pages/index/index?invite=${this.data.inviteToken}`,
         };
+      // @media-begin
       const id = e && e.target && e.target.dataset.id;
       // 事项必须来自当前显示清单，演示数据不能生成伪装成真实任务的链接。
       const row = this.data.rows.find((r) => r.id === id);
       if (row && !this.data.demo) return shareTaskCard(row, this.data.date);
+      // @media-end
       // 右上角菜单等没有具体事项的分享只打开首页，不臆造任务定位信息。
       return {
         title: '双宝家暖心小事记 · 一起照顾宝宝',
+        imageUrl: '/assets/family-icon.png',
         path: '/pages/index/index',
       };
     },

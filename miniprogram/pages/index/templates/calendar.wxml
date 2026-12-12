@@ -1,0 +1,80 @@
+<template name="calendar">
+  <view class="month-wrap">
+    <view class="month-open" bindtap="toggleCalendar">
+      <view class="section-title">
+        {{calendarOpen?'家庭日历':view==='today'?'今日清单':'执行历史'}}
+      </view>
+      <text class="calendar-chip">{{calendarOpen?'收起日历 ⌃':'▦ 家庭日历 ›'}}</text>
+    </view>
+    <view wx:if="{{calendarOpen && calendar}}" class="card month-body">
+      <view class="section-row">
+        <button class="date-arrow" bindtap="moveMonth" data-step="-1" aria-label="上个月">‹</button>
+        <picker
+          mode="date"
+          fields="month"
+          value="{{calendar.month}}"
+          start="1900-01"
+          end="2100-12"
+          bindchange="moveMonth"
+        >
+          <view class="section-title">{{calendar.monthLabel}} ⌄</view>
+        </picker>
+        <button class="date-arrow" bindtap="moveMonth" data-step="1" aria-label="下个月">›</button>
+      </view>
+      <view class="month-grid">
+        <view wx:for="{{week}}" wx:key="n" class="muted">{{item.label}}</view>
+        <view
+          wx:for="{{calendar.cells}}"
+          wx:key="date"
+          class="day-cell {{item.date===today?'day-now':''}} {{item.date===calendar.date?'day-selected':''}}"
+          bindtap="pickCalendarDay"
+          data-date="{{item.date}}"
+        >
+          <block wx:if="{{!item.blank}}">
+            <view>{{item.n}}</view>
+            <view class="day-dots">
+              <text wx:if="{{item.count}}" class="plan-dot" />
+              <text wx:if="{{item.birthday}}" class="birthday-dot" />
+            </view>
+          </block>
+        </view>
+      </view>
+      <view class="month-caption">
+        <text class="plan-dot" />
+        事项　
+        <text class="birthday-dot" />
+        生日
+      </view>
+      <view wx:if="{{calendarPending}}" class="muted">正在同步生日…</view>
+      <view wx:if="{{calendarError}}" class="muted" bindtap="retryMonth">{{calendarError}}</view>
+      <view class="section-row month-heading">
+        <text>{{calendar.date}} · 全家</text>
+        <button
+          wx:if="{{calendar.date>=today}}"
+          class="text-button"
+          bindtap="addCalendarTask"
+          disabled="{{busy}}"
+        >
+          ＋ {{scope==='family'?'家庭':'宝宝'}}事项
+        </button>
+      </view>
+      <view wx:if="{{!calendar.agenda.length}}" class="muted">这一天暂时没有安排</view>
+      <view
+        wx:for="{{calendar.agenda}}"
+        wx:key="key"
+        class="agenda-row {{item.special?'birthday-row':''}}"
+        data-key="{{item.key}}"
+        bindtap="openAgendaHistory"
+      >
+        <text>{{item.time}}</text>
+        <view>
+          {{item.title}}
+          <view wx:if="{{item.subject}}" class="muted footnote">
+            {{item.subject}}{{item.person?' · '+item.person+'负责':''}}
+          </view>
+        </view>
+        <text wx:if="{{!item.special && calendar.date<=today}}" class="agenda-link">看记录 ›</text>
+      </view>
+    </view>
+  </view>
+</template>

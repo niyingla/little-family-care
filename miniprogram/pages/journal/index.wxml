@@ -1,0 +1,143 @@
+<view class="page journal">
+  <view wx:if="{{view==='growth'}}">
+    <view class="section-row journal-title">
+      <view class="section-title">{{babyName?babyName+'的成长':'成长时间轴'}}</view>
+      <button class="growth-link" disabled="{{!today||busy}}" bindtap="toggleGrowthForm">
+        {{editing?'收起':'＋ 记一笔'}}
+      </button>
+    </view>
+    <view class="card" wx:if="{{editing}}">
+      <picker
+        mode="date"
+        start="{{birthDate||'1900-01-01'}}"
+        end="{{today}}"
+        value="{{draft.date}}"
+        bindchange="editGrowth"
+        data-field="date"
+        disabled="{{busy}}"
+      >
+        <view class="field picker-value">记录日期　{{draft.date}} ⌄</view>
+      </picker>
+      <view class="metrics">
+        <view>
+          身高（厘米）
+          <input
+            class="field"
+            type="digit"
+            data-field="height"
+            value="{{draft.height}}"
+            bindinput="editGrowth"
+            placeholder="例如 82.5"
+            disabled="{{busy}}"
+          />
+        </view>
+        <view>
+          体重（千克）
+          <input
+            class="field"
+            type="digit"
+            data-field="weight"
+            value="{{draft.weight}}"
+            bindinput="editGrowth"
+            placeholder="例如 10.8"
+            disabled="{{busy}}"
+          />
+        </view>
+      </view>
+      <!-- @media-begin -->
+      <textarea
+        class="field comment-input"
+        data-field="note"
+        maxlength="200"
+        value="{{draft.note}}"
+        placeholder="第一次自己站起来了…（选填）"
+        bindinput="editGrowth"
+        disabled="{{busy}}"
+      />
+      <!-- @media-end -->
+      <view class="muted">至少填一项，可以补录之前的测量。</view>
+      <view class="error" wx:if="{{error}}">{{error}}</view>
+      <button class="primary" bindtap="saveGrowth" loading="{{busy}}" disabled="{{busy||loading}}">
+        保存成长记录
+      </button>
+    </view>
+    <view class="metrics">
+      <view class="metric" wx:for="{{trends}}" wx:key="id">
+        <view class="muted">{{item.label}} · {{item.unit}}</view>
+        <block wx:if="{{item.current}}">
+          <view class="measure">{{item.current.value}}</view>
+          <view class="footnote">{{item.current.date}}</view>
+          <view class="trend-bars" wx:if="{{item.bars.length>1}}">
+            <view
+              wx:for="{{item.bars}}"
+              wx:for-item="sample"
+              wx:key="position"
+              class="trend-bar {{sample.position===item.position?'selected-bar':''}}"
+              data-metric="{{item.id}}"
+              data-position="{{sample.position}}"
+              aria-label="{{sample.date}} {{item.label}} {{sample.value}} {{item.unit}}"
+              bindtap="pickMeasurement"
+              style="height:{{sample.size}}%"
+            />
+          </view>
+          <view class="footnote">{{item.change}}</view>
+        </block>
+        <view wx:else class="muted">还没测量</view>
+      </view>
+    </view>
+    <view
+      class="muted footnote"
+      wx:if="{{trends.length===2 && (trends[0].bars.length>1||trends[1].bars.length>1)}}"
+    >
+      最近最多 8 次测量，点柱子看详情，最右为最新。
+    </view>
+    <view class="section-title journal-title">成长时间轴</view>
+  </view>
+  <!-- @media-begin -->
+  <view wx:else class="memory-intro">
+    <view class="hero-title">那年今日 ♡</view>
+    <view class="muted">翻一翻往年这一天的照片与成长小记</view>
+  </view>
+  <!-- @media-end -->
+  <view class="error" wx:if="{{error && !editing}}">{{error}}</view>
+  <view wx:for="{{entries}}" wx:key="id" class="moment">
+    <view class="moment-date">{{item.date}}　{{item.age}}</view>
+    <view class="card">
+      <view class="section-row">
+        <text class="baby-tag">{{item.name}}</text>
+        <text class="muted footnote">{{item.author}} 记录</text>
+        <button
+          wx:if="{{item.canDelete}}"
+          class="text-button"
+          data-id="{{item.id}}"
+          bindtap="removeGrowth"
+          disabled="{{busy||loading}}"
+        >
+          删除
+        </button>
+      </view>
+      <view wx:if="{{item.height||item.weight}}" class="values">
+        <text wx:if="{{item.height}}">身高 {{item.height}} cm</text>
+        <text wx:if="{{item.weight}}">体重 {{item.weight}} kg</text>
+      </view>
+      <!-- @media-begin -->
+      <view class="note" wx:if="{{item.text}}">{{item.text}}</view>
+      <view
+        class="journal-photo"
+        wx:if="{{item.kind==='photo'}}"
+        data-id="{{item.id}}"
+        data-index="{{index}}"
+        bindtap="previewMemory"
+      >
+        <image wx:if="{{item.cover}}" mode="aspectFit" src="{{item.cover}}" />
+        <text>查看 {{item.count}} 张照片 ›</text>
+      </view>
+      <!-- @media-end -->
+    </view>
+  </view>
+  <view class="empty" wx:if="{{loading}}">正在翻开记录…</view>
+  <view class="empty" wx:elif="{{!entries.length && !error}}">
+    {{view==='growth'?'还没有成长记录，记下第一次测量吧。':'往年这一天还没有记录。今天的小事，明年再来看吧。'}}
+  </view>
+  <button wx:if="{{cursor && !loading}}" class="soft" bindtap="loadEarlier">更早的记录</button>
+</view>
