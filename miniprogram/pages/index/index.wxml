@@ -164,7 +164,7 @@
     <template
       wx:if="{{view === 'photos'}}"
       is="photoWall"
-      data="{{demo,busy,wallPosts,wallCursor,wallLoading,wallNotice,wallBabyOptions,wallBabyIndex,wallComposerBabies,wallComposerIndex,wallComposerOpen,wallDraft,wallUploading,wallPublishedId,sharedPhotoId}}"
+      data="{{demo,busy,wallPosts,wallCursor,wallLoading,wallNotice,wallBabyOptions,wallBabyIndex,wallComposerBabies,wallComposerIndex,wallComposerOpen,wallTargetsReady,wallDraft,wallUploading,wallPublishedId,sharedPhotoId}}"
     />
     <template
       wx:if="{{view === 'family'}}"

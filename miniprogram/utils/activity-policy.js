@@ -31,6 +31,7 @@ const CLICKS = [
   'publishWallPost',
   'previewWallPost',
   'deleteWallPost',
+  'toggleWallLike',
   'toggleFollowing',
   'previewCompletionPhoto',
   'openBirthday',

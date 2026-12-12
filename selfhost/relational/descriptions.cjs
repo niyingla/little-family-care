@@ -21,6 +21,7 @@ const TABLES = {
   care_image_blobs: '私有图片原始二进制，不保存Base64正文',
   care_photo_posts: '家庭照片墙动态与受权软删除状态',
   care_post_images: '照片动态与图片的有序关联',
+  care_post_likes: '照片动态点赞记录，每位家人在一篇动态中最多一条；取消点赞删除关联行',
   care_photo_feeds: '照片历史分页链入口',
   care_upload_sessions: '图片分片上传会话及处理状态',
   care_upload_targets: '分片上传绑定的宝宝、成员或事项目标',

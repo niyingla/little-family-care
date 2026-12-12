@@ -7,6 +7,30 @@ try {
   if (error.code !== 'MODULE_NOT_FOUND') throw error;
 }
 
+test('照片点赞独立逐行存储，成员唯一关联，旧照片记录无需改写', () => {
+  const old = { id: 'post', ownerId: 'mum', photoIds: ['photo:first'] };
+  const oldRows = model.encodeDocument('care_photo_posts', 'post', old);
+  assert.deepEqual(model.decodeDocument('care_photo_posts', 'post', oldRows), old);
+  const post = {
+    ...old,
+    likes: {
+      mum: { createdAt: '2026-12-12T02:00:00Z' },
+      dad: { createdAt: '2026-12-12T02:01:00Z' },
+    },
+  };
+  const rows = model.encodeDocument('care_photo_posts', 'post', post);
+  const likes = rows.filter((row) => row.table === 'care_post_likes');
+  assert.equal(likes.length, 2);
+  assert.deepEqual(
+    likes.map((row) => row.values.member_id),
+    ['mum', 'dad']
+  );
+  assert.equal(likes[0].values.post_id, 'post');
+  assert.equal(likes[0].values.created_at, '2026-12-12T02:00:00Z');
+  assert.deepEqual(model.decodeDocument('care_photo_posts', 'post', rows), post);
+  assert.equal(model.decodeDocument('review_care_photo_posts', 'post', rows), null);
+});
+
 test('家庭资料拆为独立成员、宝宝、任务及版本表，往返保留顺序、空值与出生日期', () => {
   assert.ok(model, '独立业务表映射尚未实现');
   const home = {

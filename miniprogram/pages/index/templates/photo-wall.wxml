@@ -27,10 +27,10 @@
       range-key="name"
       value="{{wallComposerIndex}}"
       bindchange="changeWallComposerBaby"
-      disabled="{{busy}}"
+      disabled="{{busy || !wallTargetsReady}}"
     >
       <view class="field picker-value">
-        {{wallComposerBabies[wallComposerIndex].name}}
+        {{wallTargetsReady ? wallComposerBabies[wallComposerIndex].name : '正在加载宝宝…'}}
         <text>⌄</text>
       </view>
     </picker>
@@ -64,7 +64,7 @@
     <button
       class="soft"
       bindtap="chooseWallPhotos"
-      disabled="{{demo || busy || wallDraft.photos.length >= 9}}"
+      disabled="{{demo || busy || !wallTargetsReady || wallDraft.photos.length >= 9}}"
       loading="{{wallUploading}}"
     >
       ＋ 选择照片 {{wallDraft.photos.length}} / 9
@@ -196,6 +196,16 @@
       <text class="muted">{{post.photos.length}} 张照片 · 点击放大</text>
       <button
         wx:if="{{!demo}}"
+        class="text-button wall-like-button {{post.likedByMe ? 'wall-like-active' : ''}}"
+        data-id="{{post.id}}"
+        bindtap="toggleWallLike"
+        disabled="{{post.likePending}}"
+        aria-label="{{post.likedByMe ? '取消点赞' : '点赞'}}"
+      >
+        {{post.likedByMe ? '♥ 已赞' : '♡ 赞'}}
+      </button>
+      <button
+        wx:if="{{!demo}}"
         class="text-button"
         open-type="share"
         data-kind="photo"
@@ -204,6 +214,10 @@
       >
         带首图分享
       </button>
+    </view>
+    <view wx:if="{{post.likes.length}}" class="wall-likes">
+      <text class="wall-likes-heart">♡</text>
+      <text class="wall-likes-names">{{post.likesLabel}}</text>
     </view>
   </view>
   <view wx:if="{{wallLoading}}" class="muted">正在翻开宝宝的小日常…</view>

@@ -83,6 +83,7 @@ Page(
       wallComposerBabies: [],
       wallComposerIndex: 0,
       wallComposerOpen: false,
+      wallTargetsReady: false,
       wallDraft: { babyId: '', text: '', photos: [] },
       wallUploading: false,
       profileName: '',
@@ -391,6 +392,8 @@ Page(
         });
         // 派生清单使用新快照及新筛选，不能复用另一日期的完成状态。
         this.renderRows();
+        // 家庭快照迟于照片墙打开时也同步选项，宝宝改名或新增无需反复退出进入。
+        if (this.data.view === 'photos') this.syncWallTargets(snapshot.home.babies);
         // 明确成功信号，分享控制器此时才允许消费定位请求。
         return true;
       } catch (error) {

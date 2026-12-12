@@ -4,5 +4,8 @@
 !package-lock.json
 !selfhost/
 !selfhost/*.cjs
+!selfhost/relational/
+!selfhost/relational/*.cjs
 !server/
 !server/*.cjs
+!server/*.js

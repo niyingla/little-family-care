@@ -101,7 +101,7 @@ async function addCompletion(tx, input) {
  * 创建授权成员可发布、按宝宝分页浏览的私有照片墙。
  * @param {object} repo 支持get/put/transaction的持久仓库，不要求DELETE权限。
  * @param {object} options readMember、hash、randomId、now、avatars.write及私有photoUrl签名器。
- * @returns {object} HTTP动作分发、四个业务方法及受信完成事务接入方法。
+ * @returns {object} HTTP动作分发、照片墙业务方法及受信完成事务接入方法。
  */
 function createPhotoWall(repo, { readMember, hash, randomId, now, avatars, photoUrl }) {
   // 行为审计只保留动作和结果，失败日志由记录器降级，不能反转已提交的发布结果。
@@ -154,6 +154,60 @@ function createPhotoWall(repo, { readMember, hash, randomId, now, avatars, photo
     }
     const baby = requireBaby(home, data.babyId);
     return { scope, babyId: baby.id, babyName: baby.name };
+  }
+  /**
+   * 将点赞记录转换为当前有效家人的展示称呼。
+   * @param {object} post 当前已授权动态，旧动态可以没有likes字段。
+   * @param {object} home 当前家庭快照，成员改名后展示最新称呼。
+   * @param {string} id 从可信登录身份派生的操作者ID。
+   * @returns {object} 点赞人列表、数量及本人状态，不包含微信身份或头像地址。
+   */
+  function postLikes(post, home, id) {
+    // 称呼沿用当前成员资料，不把点赞时的旧昵称另存成重复业务字段。
+    const members = new Map(home.members.filter((m) => m.active).map((m) => [m.id, m]));
+    // 旧照片按无人点赞兼容，移除的成员不继续出现在家庭可见名单中。
+    const likes = Object.keys(post.likes || {})
+      .filter((memberId) => members.has(memberId))
+      .map((memberId) => ({ id: memberId, name: members.get(memberId).name }));
+    return { likes, likeCount: likes.length, likedByMe: likes.some((m) => m.id === id) };
+  }
+  /**
+   * 取得发布照片所需的最小家庭上下文。
+   * @param {string} openid 可信登录身份，每次都重新确认当前家庭成员资格。
+   * @returns {Promise<object>} 宝宝ID与称呼列表，不读取动态、图片或执行历史。
+   * @throws {Error} 未加入或已移除的成员无法读取家庭名单。
+   */
+  async function photoWallContext(openid) {
+    // 选择器独立于慢图片元数据查询，首屏快照尚未完成也能及时展示宝宝。
+    const home = await readMember(openid);
+    return { babies: home.babies.map(({ id, name }) => ({ id, name })) };
+  }
+  /**
+   * 设置本人对动态的点赞状态，重复提交相同状态不会反向切换。
+   * @param {string} openid 服务端已认证的微信身份，不能由正文指定成员。
+   * @param {object} data postId为动态ID，liked必须为明确的布尔值。
+   * @returns {Promise<object>} 事务提交后的点赞名单、数量和本人状态。
+   * @throws {Error} 非当前成员、动态已删除、跨家庭或参数非法时拒绝操作。
+   */
+  async function setPhotoPostLike(openid, data) {
+    const prior = await readMember(openid),
+      id = actorId(openid);
+    // 明确目标状态保证超时后重试幂等，服务端始终忽略自报的点赞人ID。
+    check(POST_ID.test(data.postId || '') && typeof data.liked === 'boolean', '点赞参数不正确');
+    return repo.transaction(async (tx) => {
+      const home = await currentHome(tx, prior, id);
+      const post = await tx.get('care_photo_posts', data.postId);
+      check(post && post.ownerId === home.ownerId && !post.deletedAt, '动态已删除或无权访问');
+      // 点赞与其他家人的操作共用事务锁，不能用旧列表覆盖并发的新点赞。
+      const likes = { ...(post.likes || {}) };
+      // 同状态重试沿用原点赞时间，既不新增重复记录，也不扰动家人名单顺序。
+      if (data.liked && !Object.hasOwn(likes, id)) likes[id] = { createdAt: now() };
+      // 取消仅删除可信身份对应的那一行，客户端没有替其他家人取消的入口。
+      if (!data.liked) delete likes[id];
+      if (JSON.stringify(likes) !== JSON.stringify(post.likes || {}))
+        await tx.put('care_photo_posts', post.id, { ...post, likes });
+      return postLikes({ ...post, likes }, home, id);
+    });
   }
   /**
    * 为当前家人上传一张私有墙照片，不立即发布或签发地址。
@@ -362,10 +416,16 @@ function createPhotoWall(repo, { readMember, hash, randomId, now, avatars, photo
         source: post.source,
         photos,
         photoCount: photos.length,
+        ...postLikes(post, home, id),
         canDelete: id === home.ownerId || id === post.authorId,
       });
     }
-    return { posts, nextCursor: cursor };
+    // 选择器只需ID和称呼，随动态返回可避免等待完整快照中的私有头像下载。
+    return {
+      posts,
+      nextCursor: cursor,
+      babies: home.babies.map(({ id, name }) => ({ id, name })),
+    };
   }
   /**
    * 允许作者删除本人动态，或真正家庭管理员删除任意动态。
@@ -396,13 +456,20 @@ function createPhotoWall(repo, { readMember, hash, randomId, now, avatars, photo
   /**
    * 分发经过HTTP会话验证的照片墙动作，不开放内部完成接入方法。
    * @param {string} openid 可信会话身份。
-   * @param {string} action 仅限上传、发布、列表和软删四种动作。
+   * @param {string} action 仅限上下文读取、上传、发布、列表、点赞和软删动作。
    * @param {object} data 对应动作参数，不能指定操作者身份。
    * @returns {Promise<object>} 业务真实结果，失败沿原异常返回。
    */
   async function call(openid, action, data = {}) {
     const started = Date.now();
-    const actions = { uploadWallPhoto, publishPhotoPost, listPhotoPosts, deletePhotoPost };
+    const actions = {
+      photoWallContext,
+      uploadWallPhoto,
+      publishPhotoPost,
+      listPhotoPosts,
+      setPhotoPostLike,
+      deletePhotoPost,
+    };
     // 必须检查自身白名单属性，原型方法或内部addCompletion不属于公开动作。
     check(Object.hasOwn(actions, action), '不支持的照片墙操作');
     // 审计白名单动作与可信成员ID，不把照片标识、说明或原始图片编码附加到事件。
@@ -418,12 +485,13 @@ function createPhotoWall(repo, { readMember, hash, randomId, now, avatars, photo
       throw error;
     }
   }
-  // 内部完成入口只供业务事务调用，HTTP入口仅使用四动作白名单的call。
+  // 内部完成入口只供业务事务调用，HTTP入口仅使用显式动作白名单。
   return {
     call,
     uploadWallPhoto,
     publishPhotoPost,
     listPhotoPosts,
+    setPhotoPostLike,
     deletePhotoPost,
     addCompletion,
   };

@@ -293,6 +293,81 @@ async function publish(f, openid = 'dad', babyId = 'baby-a', text = '记下今�
   return f.wall.publishPhotoPost(openid, { babyId, text, photoIds: [uploaded.photoId] });
 }
 
+test('照片墙返回轻量宝宝选项，历史动态默认无人点赞，名单不包含头像下载', async () => {
+  const f = fixture();
+  await publish(f);
+  const result = await f.wall.listPhotoPosts('owner');
+  assert.deepEqual(result.babies, [
+    { id: 'baby-a', name: '大宝' },
+    { id: 'baby-b', name: '二宝' },
+  ]);
+  assert.deepEqual(result.posts[0].likes, []);
+  assert.equal(result.posts[0].likedByMe, false);
+});
+
+test('家人可以点赞和取消点赞，重复提交幂等，多人并发保留各自点赞', async () => {
+  const f = fixture(),
+    { postId } = await publish(f);
+  await Promise.all(
+    ['owner', 'aunt', 'dad'].map((user) =>
+      f.wall.call(user, 'setPhotoPostLike', { postId, liked: true })
+    )
+  );
+  const repeat = await f.wall.call('owner', 'setPhotoPostLike', { postId, liked: true });
+  assert.equal(repeat.likeCount, 3);
+  assert.equal(repeat.likedByMe, true);
+  assert.deepEqual(new Set(repeat.likes.map((m) => m.name)), new Set(['妈妈', '爸爸', '阿姨']));
+  await f.wall.call('owner', 'setPhotoPostLike', { postId, liked: false });
+  const cancelled = await f.wall.call('owner', 'setPhotoPostLike', { postId, liked: false });
+  assert.equal(cancelled.likedByMe, false);
+  assert.equal(cancelled.likeCount, 2);
+  const result = await f.wall.listPhotoPosts('aunt');
+  assert.equal(result.posts[0].likedByMe, true);
+  assert.equal(result.posts[0].likeCount, 2);
+});
+
+test('点赞称呼随家人资料更新，失效成员不显示并失去操作权限', async () => {
+  const f = fixture(),
+    { postId } = await publish(f);
+  await f.wall.call('aunt', 'setPhotoPostLike', { postId, liked: true });
+  const home = await f.repo.get('care_home', 'home');
+  home.members.find((m) => m.id === uid('aunt')).name = '姑姑';
+  await f.repo.put('care_home', 'home', home);
+  assert.equal((await f.wall.listPhotoPosts('owner')).posts[0].likes[0].name, '姑姑');
+  home.members.find((m) => m.id === uid('aunt')).active = false;
+  await f.repo.put('care_home', 'home', home);
+  assert.deepEqual((await f.wall.listPhotoPosts('owner')).posts[0].likes, []);
+  await assert.rejects(
+    f.wall.call('aunt', 'setPhotoPostLike', { postId, liked: false }),
+    /无权|家人/
+  );
+});
+
+test('点赞拒绝伪造身份、非法状态、跨家庭和已删除的动态', async () => {
+  const f = fixture(),
+    { postId } = await publish(f);
+  const own = await f.wall.call('owner', 'setPhotoPostLike', {
+    postId,
+    liked: true,
+    memberId: uid('dad'),
+    authorId: uid('dad'),
+  });
+  assert.deepEqual(own.likes, [{ id: uid('owner'), name: '妈妈' }]);
+  await assert.rejects(f.wall.call('removed', 'setPhotoPostLike', { postId, liked: true }), /无权/);
+  await assert.rejects(f.wall.call('owner', 'setPhotoPostLike', { postId, liked: 'true' }), /点赞/);
+  const foreign = 'f'.repeat(32);
+  await f.repo.put('care_photo_posts', foreign, { id: foreign, ownerId: 'another-home' });
+  await assert.rejects(
+    f.wall.call('owner', 'setPhotoPostLike', { postId: foreign, liked: true }),
+    /无权/
+  );
+  await f.wall.deletePhotoPost('dad', { postId });
+  await assert.rejects(
+    f.wall.call('owner', 'setPhotoPostLike', { postId, liked: true }),
+    /删除|无权/
+  );
+});
+
 test('宝宝动态按发布日期显示月龄，家庭动态和未填生日不显示', async () => {
   const f = fixture();
   const home = await f.repo.get('care_home', 'home');
@@ -894,7 +969,12 @@ test('切换筛选后旧请求失败不能覆盖新页', async (t) => {
     rejectOld = reject;
   });
   let calls = 0;
-  api.call = async () => (++calls === 1 ? old : { posts: [], nextCursor: '' });
+  api.call = async (action) =>
+    action === 'photoWallContext'
+      ? { babies: [] }
+      : ++calls === 1
+        ? old
+        : { posts: [], nextCursor: '' };
   api.loadPrivateImage = async () => '/local/cover';
   t.after(() => {
     api.call = previous.call;
@@ -918,7 +998,7 @@ test('切换筛选后旧请求失败不能覆盖新页', async (t) => {
   assert.equal(page.data.wallBabyId, 'all');
 });
 
-test('真实HTTP四动作只接受已认证成员，私有图片及软删由同一服务器持久保存', async (t) => {
+test('真实HTTP照片墙动作只接受已认证成员，点赞、私有图片及软删由同一服务器持久保存', async (t) => {
   const { createHttpApplication } = require('../selfhost/app.cjs');
   const { createSQLiteRepository } = require('../selfhost/sqlite-repository.cjs');
   const repo = createSQLiteRepository(':memory:');
@@ -969,8 +1049,17 @@ test('真实HTTP四动作只接受已认证成员，私有图片及软删由同�
     photoIds: [uploaded.data.photoId],
   });
   assert.equal(posted.ok, true);
+  assert.equal(
+    (await call('setPhotoPostLike', { postId: posted.data.postId, liked: true }, false)).ok,
+    false
+  );
+  const liked = await call('setPhotoPostLike', { postId: posted.data.postId, liked: true });
+  assert.equal(liked.ok, true);
+  assert.equal(liked.data.likes[0].name, '妈妈');
   const list = await call('listPhotoPosts');
   assert.equal(list.data.posts.length, 1);
+  assert.equal(list.data.posts[0].likedByMe, true);
+  assert.equal(list.data.posts[0].likeCount, 1);
   const image = await fetch(origin + list.data.posts[0].photos[0].photoUrl);
   assert.equal(image.status, 200);
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(png, 'base64'));

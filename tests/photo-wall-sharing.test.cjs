@@ -28,6 +28,173 @@ function page() {
   };
 }
 
+test('首次快照和动态列表都很慢时，宝宝下拉通过轻量请求先显示且展开不重复请求', async (t) => {
+  const previous = api.call;
+  t.after(() => {
+    api.call = previous;
+  });
+  const p = page();
+  p._snapshot = null;
+  const calls = [];
+  let contextDone, postsDone;
+  api.call = (action) => {
+    calls.push(action);
+    return new Promise((resolve) => {
+      if (action === 'photoWallContext') contextDone = resolve;
+      else postsDone = resolve;
+    });
+  };
+  const pending = p.openPhotoWall();
+  p.openWallComposer();
+  assert.deepEqual(calls, ['photoWallContext', 'listPhotoPosts']);
+  contextDone({
+    babies: [
+      { id: 'a', name: '大宝' },
+      { id: 'b', name: '二宝' },
+    ],
+  });
+  await new Promise(setImmediate);
+  assert.equal(p.data.wallLoading, true);
+  assert.equal(p.data.wallTargetsReady, true);
+  assert.deepEqual(
+    p.data.wallComposerBabies.map((b) => b.name),
+    ['家庭日常', '大宝', '二宝']
+  );
+  postsDone({ posts: [], nextCursor: '' });
+  await pending;
+});
+
+test('照片列表加载后立即补齐宝宝选项，展开草稿和已选范围保持有效', async (t) => {
+  const previous = api.call;
+  t.after(() => {
+    api.call = previous;
+  });
+  const p = page();
+  p.preparePhotoWall();
+  p.openWallComposer();
+  p.data.wallDraft.text = '记录今天';
+  api.call = async () => ({
+    posts: [],
+    nextCursor: '',
+    babies: [
+      { id: 'a', name: '大宝' },
+      { id: 'b', name: '二宝' },
+    ],
+  });
+  await p.loadPhotoWall(true);
+  assert.deepEqual(
+    p.data.wallComposerBabies.map((baby) => baby.name),
+    ['家庭日常', '大宝', '二宝']
+  );
+  assert.equal(p.data.wallComposerOpen, true);
+  assert.equal(p.data.wallDraft.text, '记录今天');
+  p.changeWallComposerBaby({ detail: { value: '2' } });
+  await p.loadPhotoWall(true);
+  assert.equal(p.data.wallDraft.babyId, 'b');
+  assert.equal(p.data.wallComposerIndex, 2);
+});
+
+test('迟到家庭快照更新已展开的宝宝下拉，名单换序不选错宝宝或丢照片', async (t) => {
+  const previous = api.call;
+  t.after(() => {
+    api.call = previous;
+  });
+  const p = page();
+  p.preparePhotoWall();
+  p.syncWallTargets([
+    { id: 'a', name: '大宝' },
+    { id: 'b', name: '二宝' },
+  ]);
+  p.changeWallComposerBaby({ detail: { value: '2' } });
+  p.data.wallDraft.photos = [{ photoId: 'photo:keep', path: '/local/keep' }];
+  const draft = p.data.wallDraft;
+  p.openWallComposer();
+  p.renderRows = () => {};
+  api.call = async () => ({
+    actorId: 'owner',
+    home: {
+      ownerId: 'owner',
+      babies: [
+        { id: 'b', name: '小宝' },
+        { id: 'a', name: '大宝' },
+      ],
+      members: [{ id: 'owner', name: '爸爸', active: true }],
+    },
+  });
+  await p.loadSnapshot(false, {});
+  assert.deepEqual(
+    p.data.wallComposerBabies.map((b) => b.name),
+    ['家庭日常', '小宝', '大宝']
+  );
+  assert.equal(p.data.wallComposerIndex, 1);
+  assert.equal(p.data.wallComposerOpen, true);
+  assert.equal(p.data.wallDraft, draft);
+});
+
+test('点赞只更新对应动态，保留图片和草稿，重复点击合并为一次请求', async (t) => {
+  const previous = api.call;
+  t.after(() => {
+    api.call = previous;
+  });
+  const p = page(),
+    postId = 'a'.repeat(32);
+  const images = ['/local/a'];
+  p.data.wallPosts = [{ id: postId, likedByMe: false, likes: [], localImages: images }];
+  let resolve,
+    calls = 0;
+  api.call = (action, data) => {
+    assert.equal(action, 'setPhotoPostLike');
+    assert.deepEqual(data, { postId, liked: true });
+    calls++;
+    return new Promise((done) => {
+      resolve = done;
+    });
+  };
+  const event = { currentTarget: { dataset: { id: postId } } };
+  const pending = p.toggleWallLike(event);
+  await p.toggleWallLike(event);
+  assert.equal(calls, 1);
+  resolve({ likedByMe: true, likeCount: 1, likes: [{ id: 'dad', name: '爸爸' }] });
+  await pending;
+  assert.equal(p.data.wallPosts[0].likedByMe, true);
+  assert.equal(p.data.wallPosts[0].likesLabel, '爸爸');
+  assert.equal(p.data.wallPosts[0].localImages, images);
+  assert.equal(p.data.wallPosts[0].likePending, false);
+});
+
+test('点赞迟到响应不覆盖离开照片墙后的动态，失败不提前改变点赞', async (t) => {
+  const previous = { call: api.call, wx: global.wx };
+  t.after(() => {
+    api.call = previous.call;
+    global.wx = previous.wx;
+  });
+  const messages = [];
+  global.wx = { showToast: (info) => messages.push(info.title) };
+  const p = page(),
+    postId = 'a'.repeat(32);
+  p.data.wallPosts = [{ id: postId, likedByMe: false, likes: [] }];
+  api.call = async () => {
+    throw Error('连接失败');
+  };
+  const event = { currentTarget: { dataset: { id: postId } } };
+  await p.toggleWallLike(event);
+  assert.equal(p.data.wallPosts[0].likedByMe, false);
+  assert.equal(p.data.wallPosts[0].likePending, false);
+  assert.equal(messages.length, 1);
+  let finish;
+  api.call = () =>
+    new Promise((done) => {
+      finish = done;
+    });
+  const pending = p.toggleWallLike(event);
+  p.cancelWallCovers();
+  const replacement = [{ id: postId, likedByMe: false, likes: [] }];
+  p.data.wallPosts = replacement;
+  finish({ likedByMe: true, likes: [{ id: 'dad', name: '爸爸' }], likeCount: 1 });
+  await pending;
+  assert.equal(p.data.wallPosts, replacement);
+});
+
 test('宝宝筛选头像随整块点击切换宝宝，不再拦截为头像放大', () => {
   const markup = fs.readFileSync('miniprogram/pages/index/index.wxml', 'utf8');
   const pills = markup.slice(

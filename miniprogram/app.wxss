@@ -596,6 +596,31 @@ input {
 }
 .wall-post-actions {
   margin-top: 16rpx;
+  flex-wrap: wrap;
+}
+.wall-like-button {
+  margin-left: auto;
+}
+.wall-like-active {
+  color: #b67559;
+}
+.wall-likes {
+  display: flex;
+  align-items: baseline;
+  gap: 12rpx;
+  margin-top: 16rpx;
+  padding: 16rpx 20rpx;
+  background: #f3f1e8;
+  border-radius: 12rpx;
+  color: #728367;
+  font-size: 25rpx;
+  line-height: 1.7;
+}
+.wall-likes-heart {
+  flex-shrink: 0;
+}
+.wall-likes-names {
+  word-break: break-all;
 }
 .wall-post-shared {
   border-color: #adbb9c;

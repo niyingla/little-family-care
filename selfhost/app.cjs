@@ -119,11 +119,13 @@ function createHttpApplication({ repo, config, wechat = createWechat(config), au
     now: () => new Date().toISOString(),
     avatarUrl,
   });
-  // HTTP仅开放这四种动作，完成事务接入及内部链表方法不属于外部调用面。
+  // HTTP仅开放显式照片墙动作，完成事务接入及内部链表方法不属于外部调用面。
   const wallActions = new Set([
+    'photoWallContext',
     'uploadWallPhoto',
     'publishPhotoPost',
     'listPhotoPosts',
+    'setPhotoPostLike',
     'deletePhotoPost',
   ]);
   // 云托管单请求体受限时分片先落私有仓库，完成后仍复用原入口的图片与业务校验。

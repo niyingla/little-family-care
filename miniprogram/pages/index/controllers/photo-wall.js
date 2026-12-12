@@ -31,6 +31,11 @@ function displayPost(post) {
     imageRatios: [],
     imageRows: photoRows(post.photos.length),
     cover: '',
+    // 历史动态没有点赞字段时按空名单展示，称呼只来自已授权的服务端结果。
+    likes: post.likes || [],
+    likesLabel: (post.likes || []).map((member) => member.name).join('、'),
+    likedByMe: !!post.likedByMe,
+    likePending: false,
   };
 }
 
@@ -127,6 +132,8 @@ module.exports = {
     // 用户主动回到全部照片后，不再自动重试上一张分享卡的定位。
     this._sharedPhoto = null;
     this.preparePhotoWall();
+    // 首次快照未完成时独立取宝宝名字，慢动态列表也不能锁住发布范围选择器。
+    if (!this.data.wallTargetsReady) void this.loadWallTargets();
     // 打开页面只读取列表，不发布草稿，也不会自动转发给任何人。
     await this.loadPhotoWall(true);
   },
@@ -156,6 +163,7 @@ module.exports = {
       timelinePending: false,
       wallBabyOptions: options,
       wallComposerBabies: targets,
+      wallTargetsReady: !!this._snapshot || this.data.demo || babies.length > 0,
       // 每次重开从全家庭的最新动态开始，浏览筛选与待发布草稿彼此独立。
       wallBabyId: 'all',
       wallBabyIndex: 0,
@@ -167,6 +175,74 @@ module.exports = {
     });
   },
   /**
+   * 用最新授权名单同步照片墙选择器，保留仍有效的浏览范围与发布草稿。
+   * @param {object[]} babies 服务端返回的宝宝ID和称呼，可以是已确认的空数组。
+   * @returns {void} 就地更新选项，不等待头像、不重开发布框或重新加载照片。
+   */
+  syncWallTargets(babies) {
+    // 上传途中保持本次选图归属稳定，完成发布后刷新会再次同步名单。
+    if (this.data.busy) return;
+    // 下拉只消费ID和称呼，选项更新不依赖头像链接或图片下载结果。
+    const targets = [
+      { id: 'family', name: '家庭日常' },
+      ...babies.map(({ id, name }) => ({ id, name })),
+    ];
+    // 浏览额外允许“全部照片”，发布始终只能选择家庭日常或一位真实宝宝。
+    const options = [{ id: 'all', name: '全部照片' }, ...targets];
+    const draft = this.data.wallDraft;
+    // 名单顺序变化时按业务ID重新定位索引，不能沿用数字索引选错宝宝。
+    const draftIndex = targets.findIndex((target) => target.id === draft.babyId);
+    const filterIndex = options.findIndex((target) => target.id === this.data.wallBabyId);
+    // 宝宝删除后撤销失效范围，不能把已上传给该宝宝的照片悄悄改发到家庭。
+    this.setData({
+      wallComposerBabies: targets,
+      wallBabyOptions: options,
+      wallComposerIndex: Math.max(0, draftIndex),
+      wallBabyIndex: Math.max(0, filterIndex),
+      wallBabyId: filterIndex < 0 ? 'all' : this.data.wallBabyId,
+      // 只在原发布对象已不存在时清除图片引用；有效草稿保持原对象和上传结果。
+      wallDraft: draftIndex < 0 ? { babyId: 'family', text: draft.text, photos: [] } : draft,
+      wallTargetsReady: true,
+    });
+  },
+  /**
+   * 在首次进入时独立加载轻量宝宝名单，并合并同一导航下的重复请求。
+   * @returns {Promise<void>} 获取成功后更新选择器，失败时仍由动态列表补齐。
+   */
+  loadWallTargets() {
+    // 导航代次区分两次进入，图片加载自己的刷新代次不会误取消本次名单请求。
+    const navigation = this._navigationVersion || 0;
+    // 发布框与标签入口可以同时请求，只复用当前导航下的同一个读取任务。
+    if (this._wallTargetsRequest?.navigation === navigation)
+      return this._wallTargetsRequest.pending;
+    const request = { navigation };
+    request.pending = api
+      .call('photoWallContext')
+      .then((result) => {
+        // 切到其他页、重新进入或失去成员权限后，旧名单不能再更新当前选择器。
+        // 已确认的空数组表示家庭没有宝宝，仍应开放“家庭日常”，不能一直显示加载中。
+        // 缺少babies字段则保留当前状态，交由列表响应或后续主动读取补齐。
+        if (
+          this.data.view === 'photos' &&
+          !this.data.gate &&
+          navigation === (this._navigationVersion || 0) &&
+          Array.isArray(result.babies)
+        )
+          this.syncWallTargets(result.babies);
+      })
+      .catch(() => {
+        // 独立读取失败保留列表响应的补齐机会，日志不包含姓名、照片或身份信息。
+        // 不用空数组覆盖已显示的名字，短暂网络错误不会把宝宝误判为已删除。
+        console.warn('照片发布范围读取失败，等待列表同步');
+      })
+      .finally(() => {
+        // 只释放本次引用，上一轮慢返回不能解除新请求的去重保护。
+        if (this._wallTargetsRequest === request) this._wallTargetsRequest = null;
+      });
+    this._wallTargetsRequest = request;
+    return request.pending;
+  },
+  /**
    * 按用户意图展开照片发布区，不触发选图、上传或清空已有草稿。
    * @returns {void} 当前有可发布范围且未忙碌时，仅更新本地展开状态。
    */
@@ -174,6 +250,8 @@ module.exports = {
     // 上传或发布期间不切换编辑状态；空范围也不能制造可提交的发布入口。
     if (this.data.busy || !this.data.wallComposerBabies.length) return;
     this.setData({ wallComposerOpen: true });
+    // 尚无名单时复用入口的在途读取，用户提前展开也不会多发相同请求。
+    if (this.data.wallTargetsReady === false && !this.data.demo) void this.loadWallTargets();
   },
   /**
    * 收起照片发布区，保留文字、已上传照片与当前发布范围。
@@ -215,6 +293,8 @@ module.exports = {
         limit: 20,
       });
       if (generation !== this._wallGeneration || this.data.view !== 'photos') return;
+      // 名单与本页动态共用授权响应，首次进入时无需等待完整家庭快照的头像加载。
+      if (Array.isArray(result.babies)) this.syncWallTargets(result.babies);
       const existing = reset ? [] : this.data.wallPosts;
       const ids = new Set(existing.map((post) => post.id));
       // 软删或并发新发帖不会改变旧指针；额外去重保护界面免于重复请求追加。
@@ -451,6 +531,43 @@ module.exports = {
     await this.loadPhotoWall(false);
   },
   /**
+   * 设置本人点赞，成功后只更新这篇动态的名单，避免刷新和重新下载整面照片墙。
+   * @param {object} event 点击事件，dataset.id是当前已显示的动态ID。
+   * @returns {Promise<void>} 请求失败保持原点赞，重复点击等待同一次提交。
+   */
+  async toggleWallLike(event) {
+    const id = event.currentTarget.dataset.id;
+    // 操作对象必须仍在当前授权列表中，不能凭分享参数直接构造任意动态写入。
+    const post = this.data.wallPosts.find((item) => item.id === id);
+    if (!post || post.likePending || this.data.demo || this.data.gate) return;
+    const generation = this._wallGeneration || 0;
+    // 页面筛选、身份门禁与请求代次一起决定是否回写，离开后的成功结果也丢弃。
+    const active = () =>
+      this.data.view === 'photos' && !this.data.gate && generation === (this._wallGeneration || 0);
+    // 每篇单独加锁，点赞不会阻塞浏览、发布或其他动态的操作。
+    const update = (fields) =>
+      this.setData({
+        // 保留本地图片与尺寸信息，点赞不会让已显示的照片重新下载或闪烁。
+        wallPosts: this.data.wallPosts.map((item) =>
+          item.id === id ? { ...item, ...fields } : item
+        ),
+      });
+    update({ likePending: true });
+    try {
+      // 使用明确目标状态，网络超时后再次点击不会在服务端意外反向切换。
+      const result = await api.call('setPhotoPostLike', { postId: id, liked: !post.likedByMe });
+      if (!active()) return;
+      // 点赞人名单使用服务端当前家人的称呼，不能用本机昵称模拟其他人的点赞。
+      update({ ...result, likesLabel: result.likes.map((member) => member.name).join('、') });
+    } catch (error) {
+      // 不预先改写名单，失败提示后仍可重试；旧页面错误不打断新的页面。
+      if (active()) wx.showToast({ title: error.message || '点赞未成功，请重试', icon: 'none' });
+    } finally {
+      // 切换标签或筛选后不能将旧请求状态写进新一批动态。
+      if (active()) update({ likePending: false });
+    }
+  },
+  /**
    * 修改浏览照片墙的宝宝范围，发布草稿不会随浏览筛选改变。
    * @param {object} event 选择器事件，detail.value为wallBabyOptions索引。
    * @returns {Promise<void>} 从选定宝宝的最新一页重新开始浏览。
@@ -505,7 +622,7 @@ module.exports = {
    */
   async chooseWallPhotos() {
     // 同一时间只开放一个相册选择或上传流程，防止两批照片突破九张上限。
-    if (this.data.busy || this.data.demo) return;
+    if (this.data.busy || this.data.demo || this.data.wallTargetsReady === false) return;
     const draft = this.data.wallDraft,
       remaining = 9 - draft.photos.length;
     // 先确定宝宝归属再开放相机或相册，避免上传后无处发布。

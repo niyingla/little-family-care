@@ -152,6 +152,16 @@ const posts = root(
       child('photoIds', 'array', node('care_post_images', [['$value', 'file_id']]), {
         post_id: 'record_id',
       }),
+      // 追加子表字段保持旧位图顺序，每位家人的点赞独立一行，成员ID参与主键。
+      child(
+        'likes',
+        'map',
+        node('care_post_likes', [['createdAt', 'created_at']]),
+        {
+          post_id: 'record_id',
+        },
+        'member_id'
+      ),
     ]
   )
 );

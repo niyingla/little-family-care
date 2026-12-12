@@ -210,6 +210,29 @@ test('命令行不接受明文口令、混合操作或不完整文件参数', ()
   assert.equal(parseArguments(['--config-file', 'private.json']).mode, 'inspect');
 });
 
+test('已分表数据库增量建点赞表保留旧照片，点赞和取消按独立关联行持久化', async (t) => {
+  const f = await fixture(t);
+  const access = relationalAccess(f.connection);
+  const post = { id: 'post', ownerId: 'owner', photoIds: ['photo:first'] };
+  await access.put('care_photo_posts', 'post', post);
+  // 模拟升级前只有照片和图片关联表，旧记录没有点赞子表标记。
+  f.db.exec('DROP TABLE care_post_likes');
+  await migration.prepareSchema(f.connection);
+  assert.deepEqual(await access.get('care_photo_posts', 'post'), post);
+  await access.put('care_photo_posts', 'post', {
+    ...post,
+    likes: { dad: { createdAt: '2026-12-12T02:00:00Z' } },
+  });
+  const row = f.db.prepare('SELECT post_id,member_id,created_at FROM care_post_likes').get();
+  assert.equal(row.post_id, 'post');
+  assert.equal(row.member_id, 'dad');
+  assert.equal(row.created_at, '2026-12-12T02:00:00Z');
+  assert.equal((await access.get('care_photo_posts', 'post')).likes.dad.createdAt, row.created_at);
+  await access.put('care_photo_posts', 'post', { ...post, likes: {} });
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM care_post_likes').get().n, 0);
+  assert.equal((await access.get('care_photo_posts', 'post')).photoIds[0], 'photo:first');
+});
+
 test('回滚后已创建的分表连接必须停止读写，不能继续产生第二套数据', async (t) => {
   const f = await fixture(t);
   f.putLegacy('care_users', 'mum', { openid: 'mum', subscribed: false });
